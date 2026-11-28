@@ -54,8 +54,9 @@ Tools are pinned in `mise.toml`; Go comes from `go.mod`. Use the mise tasks rath
   or the vendored go-nfs need the smoke test in CONTRIBUTING.md against a real mount, on Linux too (a privileged
   Ubuntu container) when the change can differ there.
 - A bug fix comes with a test that fails without the fix.
-- `TestConcurrentWrites` skips itself under `-race`, because it reaches a data race inside rclone
-  ([#2](https://github.com/ivuorinen/davdrive/issues/2)); `mise run test-race` runs it again without `-race`.
+- `TestConcurrentWrites` reaches a data race inside rclone under `-race`
+  ([#2](https://github.com/ivuorinen/davdrive/issues/2)): `mise run test-race` skips it in its `-race` run and runs
+  it again without `-race`. A bare `go test -race ./...` runs it under the race detector and can fail on it.
 
 ## Commits
 

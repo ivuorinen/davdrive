@@ -42,6 +42,9 @@ markdownlint-cli2 README.md CONTRIBUTING.md third_party/go-nfs-UPSTREAM.md
 editorconfig-checker
 ```
 
+`test-race` skips `TestConcurrentWrites` under the race detector, because it reaches a data race inside rclone
+([#2](https://github.com/ivuorinen/davdrive/issues/2)), and runs it once more without it.
+
 The lint runs for both `GOOS` values: `internal/platform` has a darwin and a linux implementation, and each build
 sees only one of them. `.golangci.yml` sets `fix: true`, so a plain `golangci-lint run ./...` rewrites the files
 it can fix (formatting, comment punctuation, blank lines); review those changes before committing. `mise run lint`

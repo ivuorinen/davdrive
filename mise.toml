@@ -32,12 +32,13 @@ run = "go test ./..."
 description = "Run the tests without the slow concurrent-write test"
 run = "go test -short ./..."
 
-# TestConcurrentWrites skips itself under -race, so it runs once more
-# without it (https://github.com/ivuorinen/davdrive/issues/2).
+# TestConcurrentWrites reaches a data race inside rclone under -race, so the
+# -race run skips it and a second run covers it without the race detector
+# (https://github.com/ivuorinen/davdrive/issues/2).
 [tasks.test-race]
 description = "Run tests with the race detector, then the concurrent-write test without it"
 run = '''
-go test -race ./...
+go test -race -skip '^TestConcurrentWrites$' ./...
 go test -run '^TestConcurrentWrites$' ./internal/fsys
 '''
 
