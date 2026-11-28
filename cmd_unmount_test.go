@@ -160,6 +160,31 @@ func TestUnmountWaitsForUploads(t *testing.T) {
 	}
 }
 
+// TestUnmountStoppingServer waits for a daemon that is already stopping
+// without signaling it: a stopping daemon has default signal handling back,
+// and a second SIGINT would kill it in the middle of its uploads.
+func TestUnmountStoppingServer(t *testing.T) {
+	e := newEnv(t)
+	m := e.mount(t, "k")
+	pid, interrupted := fakeDaemon(t)
+	st := func(queued int) http.HandlerFunc {
+		return statusReply(server.Status{PID: pid, Mountpoint: m.Mountpoint, Stopping: true, UploadsQueued: queued})
+	}
+	scriptedControl(t, m.SocketPath(), []http.HandlerFunc{st(1), st(1)})
+
+	out, err := e.run(t, "unmount")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "Waiting for 1 upload(s) to finish...\n" + unmountedK; out != want {
+		t.Errorf("stdout = %q, want %q", out, want)
+	}
+	_ = syscall.Kill(pid, syscall.SIGKILL)
+	if interrupted() {
+		t.Error("the stopping daemon was sent SIGINT")
+	}
+}
+
 // TestUnmountCtrlC checks Ctrl-C while unmount waits stops only the
 // waiting, and says where to follow the uploads.
 func TestUnmountCtrlC(t *testing.T) {
