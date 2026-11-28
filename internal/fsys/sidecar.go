@@ -102,24 +102,40 @@ func (s *sidecars) info(sc *sidecar) os.FileInfo {
 	}
 }
 
-// list returns the sidecars directly inside dir. An AppleDouble file
-// ("._name") whose name is no longer in the directory, because it was
-// deleted or renamed outside this mount, is dropped from the store instead
-// of listed: it would otherwise linger in listings and count against
-// sidecarLimit until the daemon restarts. exists reports whether a name is
-// in the directory's remote listing.
-func (s *sidecars) list(dir string, exists func(name string) bool) []os.FileInfo {
+// list returns the sidecars directly inside dir, given dir's remote
+// listing as entries (name to whether it is a directory). Sidecars whose
+// owner is gone from the listing, because it was deleted or renamed
+// outside this mount, are dropped from the store instead: they would
+// otherwise linger in listings, keep their directory from being removed,
+// and count against sidecarLimit until the daemon restarts. That is an
+// AppleDouble file ("._name") whose name is not listed, and any sidecar
+// below a subdirectory that is no longer a listed directory.
+func (s *sidecars) list(dir string, entries map[string]bool) []os.FileInfo {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	prefix := dir + "/"
+	if dir == "" {
+		prefix = ""
+	}
 	var out []os.FileInfo
 	for name, sc := range s.files {
-		if parent(name) != dir {
+		rel, ok := strings.CutPrefix(name, prefix)
+		if !ok {
 			continue
 		}
-		if owner, ok := strings.CutPrefix(path.Base(name), "._"); ok && !exists(owner) {
-			s.drop(sc)
+		if child, _, below := strings.Cut(rel, "/"); below {
+			if !entries[child] {
+				s.drop(sc)
+			}
 
 			continue
+		}
+		if owner, ok := strings.CutPrefix(rel, "._"); ok {
+			if _, exists := entries[owner]; !exists {
+				s.drop(sc)
+
+				continue
+			}
 		}
 		out = append(out, s.info(sc))
 	}
@@ -139,6 +155,36 @@ func (s *sidecars) hasChildren(dir string) bool {
 	}
 
 	return false
+}
+
+// dirsBelow returns the distinct directories holding the sidecars below
+// dir.
+func (s *sidecars) dirsBelow(dir string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prefix := dir + "/"
+	seen := make(map[string]bool)
+	var out []string
+	for name := range s.files {
+		if p := parent(name); strings.HasPrefix(name, prefix) && !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+
+	return out
+}
+
+// dropDir drops the sidecars directly inside dir, a directory that no
+// longer exists on the remote.
+func (s *sidecars) dropDir(dir string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for name, sc := range s.files {
+		if parent(name) == dir {
+			s.drop(sc)
+		}
+	}
 }
 
 // drop takes sc out of the store and frees its bytes; the caller holds mu.

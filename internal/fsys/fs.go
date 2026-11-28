@@ -154,11 +154,11 @@ func (f *FS) ReadDir(dir string) ([]os.FileInfo, error) {
 		}
 		out = append(out, e)
 	}
-	names := make(map[string]bool, len(out))
+	listed := make(map[string]bool, len(out))
 	for _, e := range out {
-		names[e.Name()] = true
+		listed[e.Name()] = e.IsDir()
 	}
-	if side := f.side.list(clean(dir), func(name string) bool { return names[name] }); len(side) > 0 {
+	if side := f.side.list(clean(dir), listed); len(side) > 0 {
 		out = append(out, side...)
 		slices.SortFunc(out, func(a, b os.FileInfo) int { return strings.Compare(a.Name(), b.Name()) })
 	}
@@ -199,7 +199,10 @@ func (f *FS) Remove(name string) error {
 		return f.side.remove(key)
 	}
 	if f.side.hasChildren(key) {
-		return mapErr(vfs.ENOTEMPTY)
+		f.dropOrphanedSidecars(key)
+		if f.side.hasChildren(key) {
+			return mapErr(vfs.ENOTEMPTY)
+		}
 	}
 	err := f.vfs.Remove(name)
 	if errors.Is(err, vfs.ENOTEMPTY) && f.removeRemoteSidecars(name) {
@@ -368,6 +371,18 @@ func (f *FS) checkEmptyDir(dir string) error {
 	}
 
 	return nil
+}
+
+// dropOrphanedSidecars drops the in-memory sidecars below dir whose own
+// directory is gone from the remote, deleted or renamed outside this
+// mount. ReadDir cannot prune them: listing a missing directory fails
+// before its sidecars are looked at.
+func (f *FS) dropOrphanedSidecars(dir string) {
+	for _, d := range f.side.dirsBelow(dir) {
+		if n, err := f.vfs.Stat(d); errors.Is(err, os.ErrNotExist) || (err == nil && !n.IsDir()) {
+			f.side.dropDir(d)
+		}
+	}
 }
 
 // checkDir fails unless dir is an existing directory on the remote.

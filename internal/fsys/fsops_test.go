@@ -318,6 +318,35 @@ func TestRenameOntoExistingTarget(t *testing.T) {
 	}
 }
 
+// TestSidecarsOfDeletedDirAreReleased deletes a directory behind the
+// mount's back after Finder left a .DS_Store in it, and expects its
+// in-memory sidecars to stop counting: the parent can be removed, and a
+// listing of the parent releases them too.
+func TestSidecarsOfDeletedDirAreReleased(t *testing.T) {
+	dir := t.TempDir()
+	for _, d := range []string{"p/d", "q/d/e"} {
+		must(t, os.MkdirAll(filepath.Join(dir, d), 0o750))
+	}
+	f := newTestFS(t, dir)
+	for _, name := range []string{"p/d/.DS_Store", "q/d/._x", "q/d/e/.DS_Store"} {
+		createSidecar(t, f, name, "finder")
+	}
+	must(t, os.RemoveAll(filepath.Join(dir, "p", "d")))
+	must(t, os.RemoveAll(filepath.Join(dir, "q", "d")))
+	f.vfs.FlushDirCache()
+
+	must(t, f.Remove("p"))
+	if remoteExists(t, dir, "p") {
+		t.Fatal("p is still on the remote")
+	}
+	entries, err := f.ReadDir("q")
+	must(t, err)
+	wantNames(t, entries)
+	if len(f.side.files) != 0 || f.side.size != 0 {
+		t.Fatalf("sidecar store holds %d files, %d bytes; want none", len(f.side.files), f.side.size)
+	}
+}
+
 // TestRenameDirFreesReplacedSidecars moves a directory's sidecars onto
 // names another directory's sidecars hold, and expects the replaced
 // ones' bytes to leave sidecarLimit's count.
