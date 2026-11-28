@@ -3,9 +3,8 @@
 # Adapted from ivuorinen/gh-history.
 #
 # Go is not listed under [tools]: its version comes from go.mod, which stays the
-# single source of truth (CI's release job reads the same file through
-# setup-go). Reading go.mod is off by default in mise, so it is enabled here for
-# go alone.
+# single source of truth. Reading go.mod is off by default in mise, so it is
+# enabled here for go alone.
 #
 # mise.lock records each tool's download URL and sha256 for the platforms CI and
 # developers use; installs from it refuse a replaced release asset. lockfile
@@ -20,14 +19,15 @@ lockfile_platforms = ["linux-x64", "linux-arm64", "macos-arm64", "macos-x64"]
 
 # Renovate's mise manager bumps these, so a version change is always a commit.
 # golangci-lint replaces gh-history's staticcheck: it runs staticcheck among its
-# linters, configured by .golangci.yml. go-licenses is not here: tools/notices.sh
-# pins it with `go run`, because the release job has Go but not mise.
+# linters, configured by .golangci.yml. go-licenses writes the release's
+# third-party notices (tools/notices.sh).
 [tools]
 golangci-lint = "2.15.0"
 goreleaser = "2.20.2"
 svu = "3.4.4"
 "go:golang.org/x/vuln/cmd/govulncheck" = "1.9.0"
 "go:github.com/rillig/gobco" = "1.3.4"
+"go:github.com/google/go-licenses/v2" = "2.0.1"
 
 [tasks.build]
 description = "Build for the current platform"
