@@ -12,7 +12,8 @@ Do not weaken these without the user's explicit agreement:
 - The NFS server listens on `127.0.0.1` only, and answers only calls carrying the mounting user's uid or root's
   (`internal/server/auth.go`).
 - The password reaches the background server through a pipe, never through arguments or the environment.
-- `url` must be `https://`; `http://` is allowed only for `localhost`, `127.0.0.1` and `::1`.
+- `url` must be `https://`; `http://` is allowed only for a server on this machine: the host `localhost` or a
+  loopback address (`isLoopback` in `internal/config`: all of 127.0.0.0/8, also IPv4-mapped, and `::1`).
 - The mount is unmounted before its server stops: a mount without a server hangs every process that touches it.
 - `._*` and `.DS_Store` files stay in memory and are never uploaded.
 - Calls to one file are serialised (`internal/fsys` path locks): overlapping open-write-close cycles on one file

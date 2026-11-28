@@ -33,6 +33,8 @@ func TestLoadValidation(t *testing.T) {
 	}{
 		{"https", mountTOML("k", https, "/mnt/k"), ""},
 		{"http to loopback", mountTOML("k", "http://127.0.0.1:8080", "/mnt/k"), ""},
+		{"http to another loopback address", mountTOML("k", "http://127.0.0.2:8080", "/mnt/k"), ""},
+		{"http to IPv4-mapped loopback", mountTOML("k", "http://[::ffff:127.0.0.1]:8080", "/mnt/k"), ""},
 		{"http to localhost", mountTOML("k", "http://localhost", "/mnt/k"), ""},
 		{"http to a remote host", mountTOML("k", "http://dav.example", "/mnt/k"), "use https://"},
 		{"not http", mountTOML("k", "ftp://dav.example", "/mnt/k"), "not an http(s) URL"},
