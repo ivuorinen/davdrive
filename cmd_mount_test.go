@@ -149,6 +149,12 @@ var startRefusals = []refusal{
 
 		return "not a directory"
 	}},
+	{"mountpoint is a symlink", func(t *testing.T, e *testEnv) string {
+		t.Helper()
+		_, want := symlinkMountpoint(t, e)
+
+		return want
+	}},
 	{"password_command fails", func(t *testing.T, e *testEnv) string {
 		t.Helper()
 		s := e.share("k")

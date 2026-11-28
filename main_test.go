@@ -19,6 +19,7 @@ import (
 	nfs "github.com/willscott/go-nfs"
 
 	"github.com/ivuorinen/davdrive/internal/config"
+	"github.com/ivuorinen/davdrive/internal/platform"
 	"github.com/ivuorinen/davdrive/internal/server"
 )
 
@@ -400,20 +401,75 @@ func openUntilFull(t *testing.T) []*os.File {
 	}
 }
 
-// TestMountTableError checks every command reports an unreadable mount
-// table instead of guessing.
-func TestMountTableError(t *testing.T) {
-	e := newEnv(t)
+// stateCommands are the command lines that read a share's state before
+// acting: each user-facing command, and mount -f.
+func stateCommands() [][]string {
 	cases := make([][]string, 0, 1+len(nameCommands))
 	cases = append(cases, []string{"mount", "-f"})
 	for _, cmd := range nameCommands {
 		cases = append(cases, []string{cmd})
 	}
-	for _, args := range cases {
+
+	return cases
+}
+
+// TestMountTableError checks every command reports an unreadable mount
+// table instead of guessing.
+func TestMountTableError(t *testing.T) {
+	e := newEnv(t)
+	for _, args := range stateCommands() {
 		e.mounts.queue(&e.mounts.tableErrs, errors.New("getfsstat failed"))
 		if _, err := e.run(t, args...); err == nil || err.Error() != "getfsstat failed" {
 			t.Errorf("%v: err = %v, want the mount table error", args, err)
 		}
+	}
+}
+
+// symlinkMountpoint points share k's mountpoint at a symlink to a
+// directory, and returns that directory and the refusal every command must
+// report.
+func symlinkMountpoint(t *testing.T, e *testEnv) (target, want string) {
+	t.Helper()
+	dir := t.TempDir()
+	target = filepath.Join(dir, "target")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s := e.share("k")
+	s.mountpoint = filepath.Join(dir, "link")
+	if err := os.Symlink("target", s.mountpoint); err != nil {
+		t.Fatal(err)
+	}
+	e.writeConfig(t, s)
+
+	return target, "mountpoint " + s.mountpoint + " is a symlink; set mountpoint to its target, " +
+		platform.Canonical(target)
+}
+
+// TestSymlinkMountpoint checks every command refuses a symlinked
+// mountpoint whose target the kernel has mounted. The mount table lists
+// the target, never the symlink, so unmount would otherwise stop the server
+// under the live mount and mount would stack a second mount on it.
+func TestSymlinkMountpoint(t *testing.T) {
+	e := newEnv(t)
+	target, want := symlinkMountpoint(t, e)
+	e.mounts.set(target)
+	m := e.mount(t, "k")
+	pid, interrupted := fakeDaemon(t)
+	serveControl(t, m.SocketPath(), statusReply(server.Status{PID: pid, Port: 4321, Mountpoint: m.Mountpoint}))
+	for _, args := range stateCommands() {
+		_, err := e.run(t, args...)
+		if err == nil || err.Error() != want {
+			t.Errorf("%v: err = %v, want %q", args, err, want)
+		}
+	}
+	mounts, unmounts := e.mounts.calls()
+	if len(mounts) != 0 || len(unmounts) != 0 {
+		t.Errorf("mount calls %+v, unmount calls %+v; want none", mounts, unmounts)
+	}
+	_ = syscall.Kill(pid, syscall.SIGKILL)
+	if interrupted() {
+		t.Error("the daemon was sent SIGINT")
 	}
 }
 

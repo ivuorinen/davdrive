@@ -7,8 +7,10 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime/debug"
 	"syscall"
 
@@ -116,11 +118,17 @@ type mountState struct {
 }
 
 // state reports whether m's mountpoint is mounted and what its server, if
-// any, says. Only a failure to read the mount table is an error.
+// any, says. Only a failure to read the mount table, or a mountpoint that
+// is a symlink, is an error.
 func state(ctx context.Context, m *config.Mount) (mountState, error) {
 	mounted, err := isMounted(platform.Canonical(m.Mountpoint))
 	if err != nil {
 		return mountState{}, err
+	}
+	if !mounted {
+		if err := refuseSymlink(m.Mountpoint); err != nil {
+			return mountState{}, err
+		}
 	}
 	st, err := server.Query(ctx, m.SocketPath())
 	if errors.Is(err, server.ErrNotRunning) {
@@ -128,6 +136,33 @@ func state(ctx context.Context, m *config.Mount) (mountState, error) {
 	}
 
 	return mountState{status: st, mounted: mounted, queryErr: err}, nil
+}
+
+// refuseSymlink fails when mountpoint is a symlink. The kernel records a
+// mount at the symlink's target, so the mount table would never show the
+// configured path as mounted: unmount would stop the server under the live
+// mount, and mount would stack a second mount on it. It runs only on a
+// path the mount table does not list: lstat on a mountpoint asks its
+// server, and blocks when that server is dead. Lstat and Readlink do not
+// follow the final component, so a dead mount at the target cannot block
+// them either. A mountpoint that cannot be examined passes: mount creates
+// it next, and reports why that fails.
+func refuseSymlink(mountpoint string) error {
+	fi, err := os.Lstat(mountpoint)
+	if err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		target, err := os.Readlink(mountpoint)
+		if err != nil {
+			return err
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(mountpoint), target)
+		}
+
+		return fmt.Errorf("mountpoint %s is a symlink; set mountpoint to its target, %s",
+			mountpoint, platform.Canonical(target))
+	}
+
+	return nil
 }
 
 // unmountIfMounted unmounts m before its server stops: once the server has

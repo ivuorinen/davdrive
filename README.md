@@ -89,7 +89,8 @@ the first line (`pass show kdrive | head -n 1`).
 
 `url` must use `https://`. `http://` is accepted only for a server on this machine (`localhost`, `127.0.0.1`,
 `::1`), because Basic auth over http sends the password in cleartext. `mountpoint` must be absolute or start with
-`~/`.
+`~/`, and must not be a symlink: the mount table records the symlink's target, so `davdrive` could not tell
+whether the share is mounted. Point `mountpoint` at the target instead.
 
 rclone's own environment variables apply to the server too: `RCLONE_WEBDAV_*` for the WebDAV backend, and for each
 VFS option `RCLONE_` plus its name in capitals (`RCLONE_VFS_WRITE_BACK`, `RCLONE_DIR_CACHE_TIME`,
