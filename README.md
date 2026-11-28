@@ -40,7 +40,7 @@ shasum -a 256 --ignore-missing -c davdrive_<version>_checksums.txt
 ```
 
 The release also carries `LICENSE` and `THIRD_PARTY_NOTICES.txt`, the licences of the packages linked into the
-binary.
+macOS and Linux binaries and the NOTICE files of their modules.
 
 To build from source instead (Go 1.27):
 

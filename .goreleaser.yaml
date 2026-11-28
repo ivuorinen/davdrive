@@ -59,8 +59,9 @@ release:
   name_template: "{{.Tag}}"
   # The archives are binary-only and cannot carry extra files, so the licences
   # travel with the release itself: davdrive's own, and the notices file the
-  # before hook writes with the licence of every linked package (MIT, BSD and
-  # Apache-2.0 all require it for binary distribution).
+  # before hook writes with the licence of every package linked into the darwin
+  # or linux binaries and their modules' NOTICE files (MIT, BSD and Apache-2.0
+  # all require them for binary distribution).
   extra_files:
     - glob: LICENSE
     - glob: build/THIRD_PARTY_NOTICES.txt

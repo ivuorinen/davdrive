@@ -91,7 +91,7 @@ description = "Scan for reachable vulnerabilities with govulncheck"
 run = "govulncheck ./..."
 
 [tasks.notices]
-description = "Write build/THIRD_PARTY_NOTICES.txt, the licences of all linked packages"
+description = "Write build/THIRD_PARTY_NOTICES.txt, the licences and NOTICE files of all linked packages"
 run = "sh tools/notices.sh"
 
 [tasks.snapshot]
