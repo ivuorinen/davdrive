@@ -111,6 +111,41 @@ func (m *memoryLocker) ReleaseClient(client string) {
 	}
 }
 
+// RenamePath re-keys the ranges of from and below it under to, keeping
+// each owner's ranges and the client counts as they were, and drops those
+// of to and below it. (Changed for davdrive; see ../go-nfs-UPSTREAM.md.)
+func (m *memoryLocker) RenamePath(from, to string) {
+	if from == to {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	type held struct {
+		owner  LockOwner
+		path   string
+		ranges []LockRange
+	}
+	var moved []held
+	for path, owners := range m.files {
+		within := pathWithin(path, from)
+		if !within && !pathWithin(path, to) {
+			continue
+		}
+		for owner, ranges := range owners {
+			if within {
+				moved = append(moved, held{owner, to + path[len(from):], ranges})
+			}
+			m.setLocked(owner, path, nil, -len(ranges))
+		}
+	}
+	// Moves are applied after the scan, so none lands on a path the scan
+	// has yet to visit.
+	for _, h := range moved {
+		m.setLocked(h.owner, h.path, h.ranges, len(h.ranges))
+	}
+}
+
 // conflictLocked returns the conflicting lock with the lowest start held by
 // another owner, so denials describe the same lock every time.
 func (m *memoryLocker) conflictLocked(owner LockOwner, path string, r LockRange) *LockConflict {

@@ -63,6 +63,8 @@ func nfs4OnRename(c *nfs4Compound, args io.Reader, res io.Writer) nfs4Status {
 	if err := source.fs.Rename(oldPath, newPath); err != nil {
 		return nfs4StatusFromErr(err)
 	}
+	// Open and lock state is kept by path; it moves with the files.
+	c.w.Server.nfs4State().renamePath(oldPath, newPath)
 	if moves {
 		if err := renamer.RenameHandles(source.fs, source.child(req.OldName), target.child(req.NewName)); err != nil {
 			return nfs4ErrServerFault

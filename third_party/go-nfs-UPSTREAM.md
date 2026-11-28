@@ -2,11 +2,11 @@
 
 `third_party/go-nfs` is [willscott/go-nfs](https://github.com/willscott/go-nfs) at commit
 `19d471546678bc0ab58ac2de14b043228a4d2468` (master, 2026-11-24, untagged: NFSv4 support is not in a release yet)
-with the five patches below applied; the patch files sit in that directory too. Tests, examples, CI files,
+with the six patches below applied; the patch files sit in that directory too. Tests, examples, CI files,
 upstream's own docs and the unused `helpers/memfs` package are left out. `go.mod` at the repository root points
 there with a `replace` directive.
 
-Delete `third_party/go-nfs`, this file and the `replace` once upstream releases a version with all five fixes, then
+Delete `third_party/go-nfs`, this file and the `replace` once upstream releases a version with all six fixes, then
 require that version.
 
 ## Updating to a newer upstream commit
@@ -22,7 +22,7 @@ rm -rf third_party/go-nfs/helpers/memfs
 git apply --directory=third_party/go-nfs --exclude='*_test.go' \
   third_party/go-nfs/hidden-system-attrs.patch third_party/go-nfs/rpc-auth.patch \
   third_party/go-nfs/accept-retry.patch third_party/go-nfs/create-exists.patch \
-  third_party/go-nfs/rename-handles.patch
+  third_party/go-nfs/rename-handles.patch third_party/go-nfs/rename-locks.patch
 (cd third_party/go-nfs && go mod tidy)
 ```
 
@@ -155,3 +155,25 @@ Upstream pull request text:
 > move the handles of the entry and of everything below it, and to drop those of a replaced target. Handlers
 > without it keep the old behaviour. New tests cover the cache, NFSv3 through the client, and NFSv4 compounds;
 > `go test ./...` passes.
+
+## `rename-locks.patch`: move open and lock state on rename
+
+NFSv4 open and lock state, and the `ByteRangeLocker` table, are keyed by path, and `RENAME` left them at the old
+path. After a locked file was renamed a second owner was granted an exclusive lock on it, the holder's `LOCKU`
+of the new name answered `NFS4ERR_BAD_STATEID`, and a new file at the old name was locked by the old file's
+holder until its lease ran out. The patch adds `RenamePath(from, to)` to `ByteRangeLocker` (implemented by the
+in-memory locker) and a matching step in the state manager, both called from `RENAME`: state at the old path and
+below it moves to the new path; lock state of a replaced target is dropped, and its opens stay closable by
+stateid but no longer answer to the path.
+
+Upstream pull request text:
+
+> **nfs4: move open and lock state when a file is renamed**
+>
+> Lock stateids and the locker's ranges are keyed by path, and `RENAME` never updates them. With two clients:
+> A locks all of `f` and renames it to `g`; B is then granted an exclusive lock on `g`, A's `LOCKU` with `g` as
+> the current filehandle answers `NFS4ERR_BAD_STATEID`, and B's lock on a new `f` is `NFS4ERR_DENIED`. This adds
+> `ByteRangeLocker.RenamePath(from, to)`, implemented by `memoryLocker`, and `nfs4StateManager.renamePath`; both
+> `RENAME`s call them after a successful rename. They move the state of the entry and of everything below it,
+> and drop the locks of a replaced target. `RenamePath` is a new interface method, so out-of-tree lockers need
+> it. New tests cover the locker, the state manager and the compound above; `go test ./...` passes.

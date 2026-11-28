@@ -1,0 +1,391 @@
+--- a/locker.go
++++ b/locker.go
+@@ -1,6 +1,10 @@
+ package nfs
+ 
+-import "errors"
++import (
++	"errors"
++	"os"
++	"strings"
++)
+ 
+ // ByteRangeLocker is the byte-range lock table behind NFSv4 LOCK, LOCKT and
+ // LOCKU. NFSv4 protocol state (lock stateids, seqids, client leases) stays in
+@@ -20,6 +24,18 @@
+ 	ReleaseOwner(owner LockOwner)
+ 	// ReleaseClient drops every range held by any owner of client.
+ 	ReleaseClient(client string)
++	// RenamePath moves the ranges held on from, and on every path below
++	// it, to the matching path under to, after a rename moved the files
++	// there; locks belong to the file, not its name. Ranges held on to and
++	// below it are dropped: they were on the entry the rename replaced,
++	// which no longer has a name. (Changed for davdrive; see
++	// ../go-nfs-UPSTREAM.md.)
++	RenamePath(from, to string)
++}
++
++// pathWithin reports whether path is base or lies below it.
++func pathWithin(path, base string) bool {
++	return path == base || (len(path) > len(base) && strings.HasPrefix(path, base) && os.IsPathSeparator(path[len(base)]))
+ }
+ 
+ // LockOwner identifies a lock holder: Client is the protocol client (NFSv4
+--- a/memlocker.go
++++ b/memlocker.go
+@@ -111,6 +111,41 @@
+ 	}
+ }
+ 
++// RenamePath re-keys the ranges of from and below it under to, keeping
++// each owner's ranges and the client counts as they were, and drops those
++// of to and below it. (Changed for davdrive; see ../go-nfs-UPSTREAM.md.)
++func (m *memoryLocker) RenamePath(from, to string) {
++	if from == to {
++		return
++	}
++	m.mu.Lock()
++	defer m.mu.Unlock()
++
++	type held struct {
++		owner  LockOwner
++		path   string
++		ranges []LockRange
++	}
++	var moved []held
++	for path, owners := range m.files {
++		within := pathWithin(path, from)
++		if !within && !pathWithin(path, to) {
++			continue
++		}
++		for owner, ranges := range owners {
++			if within {
++				moved = append(moved, held{owner, to + path[len(from):], ranges})
++			}
++			m.setLocked(owner, path, nil, -len(ranges))
++		}
++	}
++	// Moves are applied after the scan, so none lands on a path the scan
++	// has yet to visit.
++	for _, h := range moved {
++		m.setLocked(h.owner, h.path, h.ranges, len(h.ranges))
++	}
++}
++
+ // conflictLocked returns the conflicting lock with the lowest start held by
+ // another owner, so denials describe the same lock every time.
+ func (m *memoryLocker) conflictLocked(owner LockOwner, path string, r LockRange) *LockConflict {
+--- a/memlocker_test.go
++++ b/memlocker_test.go
+@@ -152,6 +152,43 @@
+ 	}
+ }
+ 
++// Locks belong to the file, so a rename moves them to the new path, and
++// those of a directory's files with it. They used to stay at the old path,
++// where they blocked a new file and no longer conflicted on the moved one.
++func TestMemoryLockerRenamePath(t *testing.T) {
++	m := newTestMemoryLocker(0, 0)
++	held := func(owner LockOwner) []heldLock {
++		return []heldLock{{LockRange{Start: 0, End: 10, Exclusive: true}, owner}}
++	}
++	mustMemLock(t, m, ownerA, "/d/f", 0, 10, true)
++	mustMemLock(t, m, ownerB, "/dd/f", 0, 10, true)
++
++	m.RenamePath("/d", "/e")
++	assertHeld(t, m, "/e/f", held(ownerA))
++	assertHeld(t, m, "/d/f", nil)
++	assertHeld(t, m, "/dd/f", held(ownerB))
++	if conflict, _ := m.Test(ownerB, "/e/f", LockRange{Start: 0, End: 10, Exclusive: true}); conflict == nil {
++		t.Fatal("the moved lock does not conflict on the new path")
++	}
++	if conflict, _ := m.Test(ownerB, "/d/f", LockRange{Start: 0, End: 10, Exclusive: true}); conflict != nil {
++		t.Fatalf("the old path is still locked: %+v", conflict)
++	}
++
++	// A rename onto a locked file drops the replaced file's locks.
++	m.RenamePath("/e/f", "/dd/f")
++	assertHeld(t, m, "/dd/f", held(ownerA))
++	assertHeld(t, m, "/e/f", nil)
++	if n := m.clientLocks[ownerB.Client]; n != 0 {
++		t.Fatalf("client count of the replaced file's holder = %d, want 0", n)
++	}
++	if _, ok := m.owned[ownerB]; ok {
++		t.Fatal("the replaced file's holder still owns a path")
++	}
++	if n := m.clientLocks[ownerA.Client]; n != 1 {
++		t.Fatalf("client count of the moved lock's holder = %d, want 1", n)
++	}
++}
++
+ func TestMemoryLockerLimitsAreAtomic(t *testing.T) {
+ 	m := newTestMemoryLocker(2, 0)
+ 	mustMemLock(t, m, ownerA, "/f", 0, 10, true)
+--- a/nfs4_onrename.go
++++ b/nfs4_onrename.go
+@@ -63,6 +63,8 @@
+ 	if err := source.fs.Rename(oldPath, newPath); err != nil {
+ 		return nfs4StatusFromErr(err)
+ 	}
++	// Open and lock state is kept by path; it moves with the files.
++	c.w.Server.nfs4State().renamePath(oldPath, newPath)
+ 	if moves {
+ 		if err := renamer.RenameHandles(source.fs, source.child(req.OldName), target.child(req.NewName)); err != nil {
+ 			return nfs4ErrServerFault
+--- a/nfs4_state.go
++++ b/nfs4_state.go
+@@ -367,8 +367,24 @@
+ 
+ func (sm *nfs4StateManager) dropStateLocked(st *nfs4State) {
+ 	delete(sm.states, st.id.Other)
++	sm.unindexLocked(st)
++}
++
++// indexLocked records st as its owner's state for its path. (Changed for
++// davdrive; see ../go-nfs-UPSTREAM.md.)
++func (sm *nfs4StateManager) indexLocked(st *nfs4State) {
+ 	key := nfs4OwnerKey{st.kind, st.owner}
+-	if files, ok := sm.byOwner[key]; ok {
++	if sm.byOwner[key] == nil {
++		sm.byOwner[key] = make(map[string]*nfs4State)
++	}
++	sm.byOwner[key][st.path] = st
++}
++
++// unindexLocked removes st from its owner's states by path, if it is the
++// one recorded there.
++func (sm *nfs4StateManager) unindexLocked(st *nfs4State) {
++	key := nfs4OwnerKey{st.kind, st.owner}
++	if files, ok := sm.byOwner[key]; ok && files[st.path] == st {
+ 		delete(files, st.path)
+ 		if len(files) == 0 {
+ 			delete(sm.byOwner, key)
+@@ -376,6 +392,46 @@
+ 	}
+ }
+ 
++// renamePath moves the state of from, and of every path below it, to the
++// matching path under to after RENAME moved the files there, and moves
++// their locks in the locker: a lock stateid presented with the moved
++// file's handle is found again, its owner can unlock, and its ranges
++// conflict on the new name and no longer on the old one. State left at to
++// and below it belonged to the entry the rename replaced: its lock states
++// are dropped along with their ranges, and its opens are detached from the
++// path, so CLOSE by stateid still works while no OPEN or LOCK of the moved
++// file finds them.
++func (sm *nfs4StateManager) renamePath(from, to string) {
++	if from == to {
++		return
++	}
++	sm.mu.Lock()
++	defer sm.mu.Unlock()
++
++	var moved []*nfs4State
++	for _, st := range sm.states {
++		switch {
++		case pathWithin(st.path, from):
++			sm.unindexLocked(st)
++			st.path = to + st.path[len(from):]
++			moved = append(moved, st)
++		case pathWithin(st.path, to) && st.kind == nfs4LockState:
++			sm.dropStateLocked(st)
++		case pathWithin(st.path, to):
++			sm.unindexLocked(st)
++			st.path = ""
++		}
++	}
++	// Indexed after the scan, so a moved state never collides with one at
++	// to that the scan has yet to remove.
++	for _, st := range moved {
++		sm.indexLocked(st)
++	}
++	if sm.locker != nil {
++		sm.locker.RenamePath(from, to)
++	}
++}
++
+ // ownerStateLocked returns owner's state of the given kind for path,
+ // creating it if there is none.
+ func (sm *nfs4StateManager) ownerStateLocked(kind nfs4StateKind, owner nfs4Owner, path string) *nfs4State {
+@@ -388,10 +444,7 @@
+ 	binary.BigEndian.PutUint32(st.id.Other[0:4], sm.boot)
+ 	binary.BigEndian.PutUint64(st.id.Other[4:12], sm.counter)
+ 	sm.states[st.id.Other] = st
+-	if sm.byOwner[key] == nil {
+-		sm.byOwner[key] = make(map[string]*nfs4State)
+-	}
+-	sm.byOwner[key][path] = st
++	sm.indexLocked(st)
+ 	return st
+ }
+ 
+--- a/nfs4_state_test.go
++++ b/nfs4_state_test.go
+@@ -17,6 +17,7 @@
+ 	tests           []fakeLockCall
+ 	releasedOwners  []LockOwner
+ 	releasedClients []string
++	renames         [][2]string
+ }
+ 
+ type fakeLockCall struct {
+@@ -48,6 +49,10 @@
+ 	f.releasedClients = append(f.releasedClients, client)
+ }
+ 
++func (f *fakeLocker) RenamePath(from, to string) {
++	f.renames = append(f.renames, [2]string{from, to})
++}
++
+ func mustRange(t *testing.T, offset, length uint64, lockType uint32) LockRange {
+ 	t.Helper()
+ 	r, status := nfs4LockRange(offset, length, lockType)
+@@ -137,6 +142,57 @@
+ 	}
+ }
+ 
++// RENAME moves open and lock state with the files: a lock stateid is found
++// again with the new path, and the locker is told to move the ranges.
++// State of the file the rename replaced no longer answers to the path: its
++// lock state is gone and its open, still closable, is not the one an OPEN
++// of the moved file gets.
++func TestRenamePathMovesState(t *testing.T) {
++	locker := &fakeLocker{}
++	sm := newNFS4StateManager(locker)
++	client := nfs4TestClient(t, sm, "c")
++	moved := nfs4Owner{ClientID: client, Owner: "moved"}
++	replaced := nfs4Owner{ClientID: client, Owner: "replaced"}
++	r := mustRange(t, 0, 10, nfs4WriteLT)
++
++	movedLock, _, status := nfs4TestLock(t, sm, moved, "/d/f", r)
++	if status != nfs4OK {
++		t.Fatalf("lock /d/f: status = %d", status)
++	}
++	replacedOpen := nfs4TestOpen(t, sm, replaced, "/g")
++	replacedLock, _, status := sm.lock(replacedOpen, replaced, "/g", r)
++	if status != nfs4OK {
++		t.Fatalf("lock /g: status = %d", status)
++	}
++
++	sm.renamePath("/d", "/e")
++	if _, status := sm.unlock(movedLock, "/d/f", r); status != nfs4ErrBadStateID {
++		t.Fatalf("unlock at the old path: status = %d, want BAD_STATEID", status)
++	}
++	if movedLock, status = sm.unlock(movedLock, "/e/f", r); status != nfs4OK {
++		t.Fatalf("unlock at the new path: status = %d", status)
++	}
++
++	sm.renamePath("/e/f", "/g")
++	if _, status := sm.unlock(replacedLock, "/g", r); status != nfs4ErrBadStateID {
++		t.Fatalf("unlock of the replaced file's lock: status = %d, want BAD_STATEID", status)
++	}
++	if _, status := sm.unlock(movedLock, "/g", r); status != nfs4OK {
++		t.Fatalf("unlock of the moved lock at its new path: status = %d", status)
++	}
++	if reopened := nfs4TestOpen(t, sm, replaced, "/g"); reopened.Other == replacedOpen.Other {
++		t.Fatal("an OPEN of the moved file got the replaced file's open state")
++	}
++	if _, status := sm.close(replacedOpen); status != nfs4OK {
++		t.Fatalf("close of the replaced file's open: status = %d", status)
++	}
++
++	want := [][2]string{{"/d", "/e"}, {"/e/f", "/g"}}
++	if len(locker.renames) != len(want) || locker.renames[0] != want[0] || locker.renames[1] != want[1] {
++		t.Fatalf("locker renames = %v, want %v", locker.renames, want)
++	}
++}
++
+ func TestLockDeniedDescribesConflictingHolder(t *testing.T) {
+ 	locker := &fakeLocker{}
+ 	sm := newNFS4StateManager(locker)
+--- a/nfs4_test.go
++++ b/nfs4_test.go
+@@ -385,6 +385,77 @@
+ 	}
+ }
+ 
++// Locks move with a renamed file. They used to stay at the old path: after
++// a rename a second owner was granted an exclusive lock on the locked file,
++// the holder's LOCKU of the new name answered BAD_STATEID, and a new file
++// at the old name was found locked by the old file's holder.
++func TestNFSv4LockFollowsRename(t *testing.T) {
++	srv, handler, _ := newNFS4TestServer(t)
++	whole := func(id nfs4StateID, owner nfs4Owner) nfs4LockArgs {
++		return nfs4LockArgs{
++			LockType: nfs4WriteLT,
++			Length:   nfs4LengthEOF,
++			Locker: nfs4Locker{
++				NewLockOwner: true,
++				OpenOwner:    nfs4OpenToLockOwner{OpenStateID: id, LockOwner: owner},
++			},
++		}
++	}
++	// lock opens name, creating it, and asks for an exclusive lock on the
++	// whole file; it returns the LOCK status and stateid.
++	lock := func(client uint64, name string) (nfs4Status, nfs4StateID) {
++		t.Helper()
++		owner := nfs4Owner{ClientID: client, Owner: name}
++		status, resp := nfs4RunCompound(t, srv, handler, nfs4TestOp{nfs4OpPutRootFH, nil}, nfs4OpenFile(client, name, "o", &nfs4CreateHow{Mode: nfs4CreateUnchecked}))
++		if status != nfs4OK {
++			t.Fatalf("OPEN %s: status = %d", name, status)
++		}
++		nfs4ExpectOp(t, resp, nfs4OpPutRootFH, nfs4OK, nil)
++		var opened nfs4OpenRes
++		nfs4ExpectOp(t, resp, nfs4OpOpen, nfs4OK, &opened)
++
++		status, resp = nfs4RunCompound(t, srv, handler,
++			nfs4TestOp{nfs4OpPutRootFH, nil},
++			nfs4TestOp{nfs4OpLookup, nfs4LookupArgs{Name: name}},
++			nfs4TestOp{nfs4OpLock, whole(opened.StateID, owner)})
++		nfs4ExpectOp(t, resp, nfs4OpPutRootFH, nfs4OK, nil)
++		nfs4ExpectOp(t, resp, nfs4OpLookup, nfs4OK, nil)
++		var id nfs4StateID
++		if status == nfs4OK {
++			nfs4ExpectOp(t, resp, nfs4OpLock, nfs4OK, &id)
++		}
++		return status, id
++	}
++	alice := nfs4TestCompoundClient(t, srv, handler, "alice")
++	bob := nfs4TestCompoundClient(t, srv, handler, "bob")
++
++	status, locked := lock(alice, "f")
++	if status != nfs4OK {
++		t.Fatalf("LOCK f: status = %d", status)
++	}
++	status, _ = nfs4RunCompound(t, srv, handler,
++		nfs4TestOp{nfs4OpPutRootFH, nil},
++		nfs4TestOp{nfs4OpSaveFH, nil},
++		nfs4TestOp{nfs4OpRename, nfs4RenameArgs{OldName: "f", NewName: "g"}})
++	if status != nfs4OK {
++		t.Fatalf("RENAME: status = %d", status)
++	}
++
++	if status, _ := lock(bob, "g"); status != nfs4ErrDenied {
++		t.Fatalf("second owner's LOCK of the renamed file: status = %d, want DENIED", status)
++	}
++	if status, _ := lock(bob, "f"); status != nfs4OK {
++		t.Fatalf("LOCK of a new file at the old name: status = %d, want OK", status)
++	}
++	status, _ = nfs4RunCompound(t, srv, handler,
++		nfs4TestOp{nfs4OpPutRootFH, nil},
++		nfs4TestOp{nfs4OpLookup, nfs4LookupArgs{Name: "g"}},
++		nfs4TestOp{nfs4OpLockU, nfs4LockUArgs{LockType: nfs4WriteLT, StateID: locked, Length: nfs4LengthEOF}})
++	if status != nfs4OK {
++		t.Fatalf("holder's LOCKU of the renamed file: status = %d", status)
++	}
++}
++
+ type nfs4TestHandler struct {
+ 	fs      billy.Filesystem
+ 	handles map[string][]string
+--- a/nfs_onrename.go
++++ b/nfs_onrename.go
+@@ -93,6 +93,8 @@
+ 		}
+ 		return &NFSStatusError{NFSStatusIO, err}
+ 	}
++	// NFSv4 open and lock state is kept by path; it moves with the files.
++	w.Server.nfs4State().renamePath(fromLoc, toLoc)
+ 
+ 	if moves {
+ 		fromName := append(append([]string(nil), fromPath...), string(from.Filename))

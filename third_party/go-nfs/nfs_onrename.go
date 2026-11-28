@@ -93,6 +93,8 @@ func onRename(ctx context.Context, w *response, userHandle Handler) error {
 		}
 		return &NFSStatusError{NFSStatusIO, err}
 	}
+	// NFSv4 open and lock state is kept by path; it moves with the files.
+	w.Server.nfs4State().renamePath(fromLoc, toLoc)
 
 	if moves {
 		fromName := append(append([]string(nil), fromPath...), string(from.Filename))
