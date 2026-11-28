@@ -264,7 +264,13 @@ func (s *Server) serveNFS() error {
 		Authorize: ownerOnly(uint32(os.Getuid()), func(format string, args ...any) { fs.Debugf(nil, format, args...) }),
 	}
 	if runtime.GOOS == "linux" {
-		ln = reservedPortListener{ln}
+		ln = reservedPortListener{
+			Listener: ln,
+			refused: &refusalLog{
+				every: refusalLogEvery,
+				logf:  func(format string, args ...any) { fs.Errorf(nil, format, args...) },
+			},
+		}
 	}
 	s.nfsLn = ln
 	go func() {

@@ -70,6 +70,28 @@ func TestOwnerOnly(t *testing.T) {
 	}
 }
 
+// TestRefusalLogIsRateLimited refuses a burst of connections and expects
+// one log line for the first, nothing more within the interval, and then
+// one line carrying the count of those not logged.
+func TestRefusalLogIsRateLimited(t *testing.T) {
+	var logged []string
+	r := &refusalLog{every: 200 * time.Millisecond, logf: func(format string, args ...any) {
+		logged = append(logged, fmt.Sprintf(format, args...))
+	}}
+	addr := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 40000}
+	for range 1000 {
+		r.add(addr)
+	}
+	if len(logged) != 1 || strings.Contains(logged[0], "more refused") {
+		t.Fatalf("after a burst logged %d lines (%q), want the first refusal only", len(logged), logged)
+	}
+	time.Sleep(250 * time.Millisecond)
+	r.add(addr)
+	if len(logged) != 2 || !strings.Contains(logged[1], "999 more refused") {
+		t.Fatalf("after the interval logged %q, want a second line counting 999 more", logged)
+	}
+}
+
 // TestReservedPortListenerRefusesEphemeralPorts connects from an ordinary
 // (ephemeral, unprivileged) port, as a non-root program would, and expects
 // the connection to be closed without being handed to the server.
@@ -78,7 +100,7 @@ func TestReservedPortListenerRefusesEphemeralPorts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := reservedPortListener{ln}
+	l := reservedPortListener{Listener: ln, refused: &refusalLog{every: time.Minute, logf: t.Logf}}
 	defer func() { _ = l.Close() }()
 	accepted := make(chan net.Conn, 1)
 	go func() {
@@ -112,7 +134,7 @@ func TestReservedPortListenerAcceptsReservedPorts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := reservedPortListener{ln}
+	l := reservedPortListener{Listener: ln, refused: &refusalLog{every: time.Minute, logf: t.Logf}}
 	defer func() { _ = l.Close() }()
 	accepted := make(chan net.Conn, 1)
 	go func() {

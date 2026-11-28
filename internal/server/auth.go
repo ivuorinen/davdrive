@@ -3,8 +3,8 @@ package server
 import (
 	"encoding/binary"
 	"net"
-
-	"github.com/rclone/rclone/fs"
+	"sync"
+	"time"
 )
 
 const (
@@ -19,6 +19,9 @@ const (
 	// reservedPorts is the end of the port range only root may bind on
 	// Linux (net.ipv4.ip_unprivileged_port_start defaults to 1024).
 	reservedPorts = 1024
+	// refusalLogEvery is how often at most a refused connection is logged;
+	// see refusalLog.
+	refusalLogEvery = time.Minute
 )
 
 // ownerOnly returns the go-nfs Authorize hook that admits calls from the
@@ -93,6 +96,7 @@ func authSysUID(body []byte) (uint32, bool) {
 // user may bind 0.0.0.0 below 1024.
 type reservedPortListener struct {
 	net.Listener
+	refused *refusalLog
 }
 
 // Accept returns the next connection from a reserved port, closing the
@@ -106,11 +110,45 @@ func (l reservedPortListener) Accept() (net.Conn, error) {
 		if a, ok := c.RemoteAddr().(*net.TCPAddr); ok && a.Port < reservedPorts {
 			return c, nil
 		}
-		fs.Errorf(
-			nil,
-			"Refused NFS connection from %v: source port is not reserved, so it is not a kernel NFS client",
-			c.RemoteAddr(),
-		)
+		l.refused.add(c.RemoteAddr())
 		_ = c.Close()
 	}
+}
+
+// refusalLog logs refused connections at most once per interval, with a
+// count of those refused since the last line. Any local account can open
+// connections to the NFS port as fast as it likes; one log line per
+// refusal would let it rotate the daemon's whole log history away within
+// minutes, failed uploads included.
+type refusalLog struct {
+	every time.Duration
+	logf  func(format string, args ...any)
+
+	mu     sync.Mutex
+	last   time.Time // when the last line was logged
+	missed int       // refusals since then that were not logged
+}
+
+// add records a connection from addr that was refused.
+func (r *refusalLog) add(addr net.Addr) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now()
+	if !r.last.IsZero() && now.Sub(r.last) < r.every {
+		r.missed++
+
+		return
+	}
+	const msg = "Refused NFS connection from %v: source port is not reserved, so it is not a kernel NFS client"
+	if r.missed > 0 {
+		r.logf(
+			msg+" (%d more refused since the last report, %v ago)",
+			addr,
+			r.missed,
+			now.Sub(r.last).Round(time.Second),
+		)
+	} else {
+		r.logf(msg, addr)
+	}
+	r.last, r.missed = now, 0
 }
