@@ -11,8 +11,15 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/rc"
+	"github.com/rclone/rclone/vfs/vfscache/writeback"
 )
+
+// statsWait is how long status waits for the cache figures before it
+// answers with the previous ones; see cacheUse. It stays well inside
+// Query's 5 s timeout.
+const statsWait = time.Second
 
 // ErrNotRunning means nothing listens on the control socket: no socket
 // file, or a connection refused.
@@ -29,10 +36,12 @@ type Status struct {
 	Stopping          bool      `json:"stopping"`
 	UploadsInProgress int       `json:"uploads_in_progress"`
 	UploadsQueued     int       `json:"uploads_queued"`
-	ErroredFiles      int       `json:"errored_files"`
-	CacheFiles        int       `json:"cache_files"`
-	CacheBytes        int64     `json:"cache_bytes"`
-	CacheMaxBytes     int64     `json:"cache_max_bytes"`
+	// UploadsFailing counts the queued uploads whose last attempt failed;
+	// rclone retries them with a growing delay, forever, and logs why.
+	UploadsFailing int   `json:"uploads_failing"`
+	CacheFiles     int   `json:"cache_files"`
+	CacheBytes     int64 `json:"cache_bytes"`
+	CacheMaxBytes  int64 `json:"cache_max_bytes"`
 }
 
 // lockMount takes the share's lock file for the server's lifetime. The
@@ -85,9 +94,9 @@ func listenControl(path string) (net.Listener, error) {
 
 func (s *Server) serveControl(ln net.Listener) {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /status", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(s.status())
+		_ = json.NewEncoder(w).Encode(s.status(r.Context()))
 	})
 	s.control = &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	s.controlLn = ln
@@ -98,7 +107,7 @@ func (s *Server) serveControl(ln net.Listener) {
 	}()
 }
 
-func (s *Server) status() Status {
+func (s *Server) status(ctx context.Context) Status {
 	st := Status{
 		Name:          s.mount.Name,
 		URL:           s.mount.URL,
@@ -109,15 +118,87 @@ func (s *Server) status() Status {
 		Stopping:      s.stopping.Load(),
 		CacheMaxBytes: int64(s.vfs.Opt.CacheMaxSize),
 	}
-	if cache, ok := s.vfs.Stats()["diskCache"].(rc.Params); ok {
-		st.UploadsInProgress = int(asInt64(cache["uploadsInProgress"]))
-		st.UploadsQueued = int(asInt64(cache["uploadsQueued"]))
-		st.ErroredFiles = int(asInt64(cache["erroredFiles"]))
-		st.CacheFiles = int(asInt64(cache["files"]))
-		st.CacheBytes = asInt64(cache["bytesUsed"])
-	}
+	st.UploadsInProgress, st.UploadsQueued, st.UploadsFailing = s.uploads(ctx)
+	use := s.cacheUse()
+	st.CacheFiles, st.CacheBytes = use.files, use.bytes
 
 	return st
+}
+
+// uploads counts the write-back queue through rclone's vfs/queue call, the
+// only public view of it. That call reads the queue under the queue's own
+// lock and nothing else, so it answers while a directory listing is slow.
+//
+// A failed attempt doubles the item's retry delay (capped at 5 min) and a
+// canceled one, after the file changed during its upload, resets it to
+// vfs_write_back, so a delay other than vfs_write_back marks an item whose
+// last attempt failed. rclone's own "erroredFiles" figure counts cache
+// items that could not be reset, never failed uploads. Not counted: a
+// failing upload when vfs_write_back is 0 or exactly 5 min.
+func (s *Server) uploads(ctx context.Context) (inProgress, queued, failing int) {
+	out, err := rc.Calls.Get("vfs/queue").Fn(ctx, rc.Params{"fs": fs.ConfigString(s.vfs.Fs())})
+	if err != nil {
+		fs.Debugf(nil, "Reading the upload queue: %v", err)
+
+		return 0, 0, 0
+	}
+	items, _ := out["queue"].([]writeback.QueueInfo)
+	writeBack := time.Duration(s.vfs.Opt.WriteBack).Seconds()
+	for _, item := range items {
+		switch {
+		case item.Uploading:
+			inProgress++
+		case item.Delay != writeBack:
+			queued++
+			failing++
+		default:
+			queued++
+		}
+	}
+
+	return inProgress, queued, failing
+}
+
+// cacheStats is the disk cache use status reports.
+type cacheStats struct {
+	files int
+	bytes int64
+}
+
+// cacheUse returns the disk cache's file count and size. Only VFS.Stats
+// reports them, and it locks every cached directory in turn, while a
+// directory being listed from the remote stays locked for the whole
+// request, minutes on a slow server. So one Stats call runs in the
+// background at a time, status waits for it at most statsWait, and it
+// answers with the previous figures when the call takes longer.
+func (s *Server) cacheUse() cacheStats {
+	s.statsMu.Lock()
+	if s.statsDone == nil {
+		done := make(chan struct{})
+		s.statsDone = done
+		go func() {
+			var use cacheStats
+			if cache, ok := s.vfs.Stats()["diskCache"].(rc.Params); ok {
+				use = cacheStats{files: int(asInt64(cache["files"])), bytes: asInt64(cache["bytesUsed"])}
+			}
+			s.statsMu.Lock()
+			s.stats, s.statsDone = use, nil
+			s.statsMu.Unlock()
+			close(done)
+		}()
+	}
+	done := s.statsDone
+	s.statsMu.Unlock()
+	timer := time.NewTimer(statsWait)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
+	s.statsMu.Lock()
+	defer s.statsMu.Unlock()
+
+	return s.stats
 }
 
 func asInt64(v any) int64 {

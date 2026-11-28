@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -62,6 +63,12 @@ type Server struct {
 	cancel    context.CancelFunc
 	lock      *os.File   // held for the server's lifetime; see lockMount
 	done      chan error // see Done
+
+	// The last disk cache figures and the Stats call refreshing them, if
+	// one runs; see cacheUse.
+	statsMu   sync.Mutex
+	stats     cacheStats
+	statsDone chan struct{}
 }
 
 // Start connects to the remote and starts serving it. ctx bounds the

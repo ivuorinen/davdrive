@@ -263,7 +263,7 @@ func checkStatusOutput(t *testing.T, e *testEnv, m *config.Mount, st *server.Sta
 		"k: mounted at " + m.Mountpoint + "\n",
 		"  remote:  " + e.dav + "\n",
 		"  server:  pid " + strconv.Itoa(st.PID) + ", port " + strconv.Itoa(st.Port) + ", up ",
-		"  uploads: 0 in progress, 0 queued, 0 failed files\n",
+		"  uploads: 0 in progress, 0 queued, 0 failing (see log)\n",
 		"  log:     " + m.LogPath() + "\n",
 	} {
 		if !strings.Contains(out, want) {

@@ -22,7 +22,7 @@ func TestPrintStatus(t *testing.T) {
 		Started:           time.Now().Add(-90 * time.Second),
 		UploadsInProgress: 1,
 		UploadsQueued:     2,
-		ErroredFiles:      3,
+		UploadsFailing:    3,
 		CacheFiles:        4,
 		CacheBytes:        5 << 20,
 		CacheMaxBytes:     2 << 30,
@@ -31,7 +31,7 @@ func TestPrintStatus(t *testing.T) {
 	stopping.Stopping = true
 	details := "  remote:  https://dav.example/\n" +
 		"  server:  pid 4242, port 2049, up 1m30s\n" +
-		"  uploads: 1 in progress, 2 queued, 3 failed files\n" +
+		"  uploads: 1 in progress, 2 queued, 3 failing (see log)\n" +
 		"  cache:   5 MiB in 4 files, limit 2 GiB\n" +
 		"  log:     /state/davdrive/k.log\n"
 	errQuery := errors.New("status request: 500 Internal Server Error")

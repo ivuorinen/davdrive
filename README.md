@@ -112,7 +112,7 @@ $ davdrive status
 test: mounted at /tmp/davdrive-test/mnt
   remote:  http://127.0.0.1:18080
   server:  pid 30065, port 59129, up 0s
-  uploads: 0 in progress, 1 queued, 0 failed files
+  uploads: 0 in progress, 1 queued, 0 failing (see log)
   cache:   0 B in 1 files, limit 2 GiB
   log:     /tmp/davdrive-test/state/davdrive/test.log
 

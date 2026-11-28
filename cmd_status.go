@@ -88,8 +88,8 @@ func printStatus(w io.Writer, m *config.Mount, s mountState) {
 		st.Port,
 		time.Since(st.Started).Round(time.Second),
 	)
-	_, _ = fmt.Fprintf(w, "  uploads: %d in progress, %d queued, %d failed files\n",
-		st.UploadsInProgress, st.UploadsQueued, st.ErroredFiles)
+	_, _ = fmt.Fprintf(w, "  uploads: %d in progress, %d queued, %d failing (see log)\n",
+		st.UploadsInProgress, st.UploadsQueued, st.UploadsFailing)
 	_, _ = fmt.Fprintf(w, "  cache:   %s in %d files, limit %s\n",
 		fs.SizeSuffix(st.CacheBytes).ByteUnit(), st.CacheFiles, fs.SizeSuffix(st.CacheMaxBytes).ByteUnit())
 	_, _ = fmt.Fprintf(w, "  log:     %s\n", m.LogPath())
