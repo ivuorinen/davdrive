@@ -22,11 +22,16 @@ rm -rf third_party/go-nfs/helpers/memfs
 git apply --directory=third_party/go-nfs \
   third_party/go-nfs/hidden-system-attrs.patch third_party/go-nfs/rpc-auth.patch \
   third_party/go-nfs/accept-retry.patch third_party/go-nfs/create-exists.patch
+(cd third_party/go-nfs && go mod tidy)
 ```
 
 `--directory` is required: run inside `third_party/go-nfs`, `git apply` resolves the patch paths from the
 repository root and silently skips them. Run upstream's tests on `<upstream>` with the patches applied, in that
 order, before copying.
+
+`go mod tidy` drops the requirements of what the copy leaves out: `github.com/willscott/memphis`, which only
+`example/osview` imports, its five indirect modules, and the `go.sum` lines of test-only modules. So `go.mod` and
+`go.sum` differ from upstream's on purpose, and a rebuild recreates the difference; do not edit them by hand.
 
 Each modified file carries a `(Changed for davdrive; see ../go-nfs-UPSTREAM.md.)` comment, as the Apache-2.0
 licence requires. Leave those lines out of upstream pull requests.
