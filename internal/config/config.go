@@ -258,6 +258,10 @@ func (m *Mount) SocketPath() string { return filepath.Join(StateDir(), m.Name+".
 // LogPath is the daemon's log file.
 func (m *Mount) LogPath() string { return filepath.Join(StateDir(), m.Name+".log") }
 
+// CrashLogPath is where the daemon's runtime writes a crash report. It is
+// never rotated, unlike LogPath.
+func (m *Mount) CrashLogPath() string { return filepath.Join(StateDir(), m.Name+".crash.log") }
+
 // LockPath is the file the daemon holds a lock on while it runs.
 func (m *Mount) LockPath() string { return filepath.Join(StateDir(), m.Name+".lock") }
 

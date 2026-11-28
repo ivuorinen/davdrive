@@ -159,12 +159,13 @@ Full mode is needed for speed, not just writes. The NFS server opens and closes 
 
 Files (`$XDG_STATE_HOME` defaults to `~/.local/state`, `$XDG_CACHE_HOME` to `~/.cache`):
 
-| Path                                    | Contents                                      |
-|-----------------------------------------|-----------------------------------------------|
-| `$XDG_STATE_HOME/davdrive/<name>.sock`  | Control socket the CLI talks to the server on |
-| `$XDG_STATE_HOME/davdrive/<name>.lock`  | Held while a server runs; stops a second one  |
-| `$XDG_STATE_HOME/davdrive/<name>.log`   | Server log, rotated at 10 MiB, 3 kept         |
-| `$XDG_CACHE_HOME/davdrive/`             | rclone VFS cache                              |
+| Path                                         | Contents                                                     |
+|----------------------------------------------|--------------------------------------------------------------|
+| `$XDG_STATE_HOME/davdrive/<name>.sock`       | Control socket the CLI talks to the server on                |
+| `$XDG_STATE_HOME/davdrive/<name>.lock`       | Held while a server runs; stops a second one                 |
+| `$XDG_STATE_HOME/davdrive/<name>.log`        | Server log, rotated at 10 MiB, 3 kept                        |
+| `$XDG_STATE_HOME/davdrive/<name>.crash.log`  | The server's report when it crashes (panic, fatal error)     |
+| `$XDG_CACHE_HOME/davdrive/`                  | rclone VFS cache                                             |
 
 ## Limitations
 

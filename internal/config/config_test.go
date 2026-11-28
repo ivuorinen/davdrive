@@ -127,6 +127,7 @@ func TestPathsFollowXDG(t *testing.T) {
 		{"config", DefaultPath(), filepath.Join(cfgHome, "davdrive", "config.toml")},
 		{"socket", m.SocketPath(), filepath.Join(state, "davdrive", "k.sock")},
 		{"log", m.LogPath(), filepath.Join(state, "davdrive", "k.log")},
+		{"crash log", m.CrashLogPath(), filepath.Join(state, "davdrive", "k.crash.log")},
 		{"lock", m.LockPath(), filepath.Join(state, "davdrive", "k.lock")},
 		{"cache", CacheDir(), filepath.Join(cache, "davdrive")},
 	} {

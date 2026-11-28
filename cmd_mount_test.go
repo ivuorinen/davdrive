@@ -294,6 +294,29 @@ func mountInBackground(t *testing.T, e *testEnv, m *config.Mount) *server.Status
 	return st
 }
 
+// TestDaemonCrashLog crashes a spawned daemon after its log was rotated
+// away, as rclone's rotation renames it, and expects the runtime's report
+// in the crash log, which rotation never touches. SIGQUIT makes the Go
+// runtime write the same report a fatal error does.
+func TestDaemonCrashLog(t *testing.T) {
+	e := newEnv(t)
+	m := e.mount(t, "k")
+	reapDaemon(t, m)
+	st := mountInBackground(t, e, m)
+	if err := os.Rename(m.LogPath(), m.LogPath()+".1"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := syscall.Kill(st.PID, syscall.SIGQUIT); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the crash report", func() bool {
+		data, err := os.ReadFile(m.CrashLogPath())
+
+		return err == nil && strings.Contains(string(data), "SIGQUIT: quit")
+	})
+}
+
 // checkStatusOutput runs status for the mounted share m, served by the
 // daemon that reported st.
 func checkStatusOutput(t *testing.T, e *testEnv, m *config.Mount, st *server.Status) {

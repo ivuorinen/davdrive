@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -148,8 +149,10 @@ func (a *app) spawnDaemon(m *config.Mount, password string) (*os.Process, int, e
 	if err := os.MkdirAll(config.StateDir(), 0o700); err != nil {
 		return nil, 0, err
 	}
-	// The daemon's stderr (a panic, say) goes to the log file too, for its
-	// whole run: rclone's rotated log does not redirect stderr.
+	// The daemon's stderr goes to the log file too, for errors written
+	// before it sets up logging. Once rclone's rotation renames the file,
+	// stderr follows the renamed file; setCrashOutput gives crash reports
+	// a file of their own for that reason.
 	logFile, err := os.OpenFile(m.LogPath(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return nil, 0, err
@@ -269,6 +272,9 @@ func (a *app) startDaemon(ctx context.Context, args []string) (*server.Server, *
 		return nil, nil, err
 	}
 	setupLogging(ctx, m.LogPath(), a.verbose)
+	if err := setCrashOutput(m); err != nil {
+		return nil, nil, err
+	}
 	var password string
 	if m.User != "" {
 		line, err := bufio.NewReader(os.Stdin).ReadString('\n')
@@ -280,6 +286,26 @@ func (a *app) startDaemon(ctx context.Context, args []string) (*server.Server, *
 	srv, err := server.Start(ctx, m, password)
 
 	return srv, m, err
+}
+
+// setCrashOutput has the runtime write its report of a fatal error (a
+// panic, a Go fatal error) to m's crash log as well as to stderr. The
+// daemon's stderr is the log file mount opened, which rclone's log
+// rotation renames and later deletes, so after the first rotation a crash
+// report sent there lands in a rotated or unlinked file instead of the log
+// the user reads.
+func setCrashOutput(m *config.Mount) error {
+	if err := os.MkdirAll(config.StateDir(), 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(m.CrashLogPath(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+
+	// SetCrashOutput keeps a duplicate of f's descriptor.
+	return debug.SetCrashOutput(f, debug.CrashOptions{})
 }
 
 func (a *app) mountForeground(ctx context.Context, m *config.Mount) error {
