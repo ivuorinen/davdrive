@@ -5,6 +5,8 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
@@ -202,7 +204,7 @@ func newRemote(ctx context.Context, m *config.Mount, password string) (fs.Fs, er
 		conf["user"] = m.User
 		conf["pass"] = obscure.MustObscure(password)
 	}
-	f, err := ri.NewFs(ctx, m.Name, "", fs.ConfigMap(ri.Prefix, ri.Options, "", conf))
+	f, err := ri.NewFs(ctx, remoteName(m), "", fs.ConfigMap(ri.Prefix, ri.Options, "", conf))
 	if err != nil {
 		return nil, fmt.Errorf("connecting to %s: %w", m.URL, err)
 	}
@@ -213,6 +215,20 @@ func newRemote(ctx context.Context, m *config.Mount, password string) (fs.Fs, er
 	}
 
 	return f, nil
+}
+
+// remoteName names the backend after the share and what it connects to:
+// the share name plus a short hash of its URL and user. rclone's VFS cache
+// keeps each remote's files in a directory named after the backend, and
+// on start-up uploads every file left pending there to the current
+// remote. Named after the share alone, files left pending for one URL or
+// account would go to another after the share's url or user changed;
+// this way the new remote gets a fresh cache directory and the old one
+// keeps its files.
+func remoteName(m *config.Mount) string {
+	sum := sha256.Sum256([]byte(m.URL + "\x00" + m.User))
+
+	return m.Name + "-" + hex.EncodeToString(sum[:6])
 }
 
 // Stop shuts the server down in the order that keeps data safe: NFS stops,

@@ -666,3 +666,53 @@ func TestStopWaitsForUploads(t *testing.T) {
 		t.Errorf("remote content = %q, want %q", got, data)
 	}
 }
+
+// crash tears a server down the way a killed daemon leaves it: uploads
+// canceled, files still pending in the VFS cache.
+func crash(s *Server) {
+	_ = s.nfs.Close()
+	_ = s.nfsLn.Close()
+	s.vfs.Shutdown()
+	s.cancel()
+	_ = s.control.Close()
+	_ = s.controlLn.Close()
+	_ = s.lock.Close()
+}
+
+// TestPendingUploadsStayWithTheirRemote leaves an upload pending for one
+// remote, points the share at another, and expects the file not to be
+// uploaded there: it was written for the first remote, and stays in that
+// remote's cache directory.
+func TestPendingUploadsStayWithTheirRemote(t *testing.T) {
+	isolate(t)
+	hold := make(chan struct{})
+	first := newDAV(t, davOptions{holdPUT: hold})
+	t.Cleanup(func() { close(hold) }) // runs before the DAV server's cleanup waits for the held upload
+	m := newMount("moved", first.URL)
+	m.VFS = map[string]any{optWriteBack: fastWriteBack}
+	s, err := Start(t.Context(), m, "")
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := s.vfs.WriteFile("report.txt", []byte("for the first remote"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the upload to start", func() bool {
+		st, err := Query(t.Context(), m.SocketPath())
+
+		return err == nil && st.UploadsInProgress == 1
+	})
+	crash(s)
+
+	second := newDAV(t, davOptions{})
+	moved := newMount("moved", second.URL)
+	moved.VFS = m.VFS
+	startServer(t, moved, "")
+	time.Sleep(time.Second) // several write-back intervals
+	if _, err := second.files.Stat(t.Context(), "/report.txt"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a file pending for the first remote reached the second: stat err = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(config.CacheDir(), "vfs", remoteName(m), "report.txt")); err != nil {
+		t.Errorf("the pending file left the first remote's cache: %v", err)
+	}
+}

@@ -137,7 +137,8 @@ it does not come from the mounting user.
 quota, a file name kDrive rejects) is retried with a growing delay, up to 5 min, and `status` counts it as failing;
 the log says why. Ctrl-C while `unmount` waits stops the waiting, not the uploads: the server keeps trying in the
 background. A second signal to the server quits at once. If the server is killed with uploads pending, the changed
-files stay in the cache and upload on the next `mount`.
+files stay in the cache and upload on the next `mount`, as long as the share's `url` and `user` are unchanged: the
+cache is kept per URL and user, so files pending for one remote never reach another.
 
 ## How caching works
 
