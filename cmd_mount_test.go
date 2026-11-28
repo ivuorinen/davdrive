@@ -6,7 +6,9 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -205,12 +207,19 @@ func TestMountBackgroundRefusals(t *testing.T) {
 }
 
 // TestMountBackground mounts a share with a real daemon, checks its
-// status, and unmounts it again, which stops the daemon.
+// status, and unmounts it again, which stops the daemon. mount runs with a
+// relative config path from the config's directory: the daemon must work
+// in / all the same, holding no directory busy.
 func TestMountBackground(t *testing.T) {
 	e := newEnv(t)
 	m := e.mount(t, "k")
 	reapDaemon(t, m)
+	t.Chdir(filepath.Dir(e.cfg))
+	t.Setenv(config.EnvConfig, filepath.Base(e.cfg))
 	st := mountInBackground(t, e, m)
+	if cwd := processCwd(t, st.PID); cwd != "/" {
+		t.Errorf("daemon working directory = %q, want /", cwd)
+	}
 
 	out, err := e.run(t, "mount")
 	if err != nil || out != "k is already mounted at "+m.Mountpoint+"\n" {
@@ -228,6 +237,33 @@ func TestMountBackground(t *testing.T) {
 	if log, err := os.ReadFile(m.LogPath()); err != nil || !strings.Contains(string(log), "Serving "+e.dav) {
 		t.Errorf("daemon log = %q, %v; want the serving line", log, err)
 	}
+}
+
+// processCwd returns the working directory of process pid.
+func processCwd(t *testing.T, pid int) string {
+	t.Helper()
+	if runtime.GOOS == "linux" {
+		cwd, err := os.Readlink("/proc/" + strconv.Itoa(pid) + "/cwd")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return cwd
+	}
+	// lsof is a fixed tool, and pid is a daemon this test started.
+	args := []string{"-a", "-d", "cwd", "-p", strconv.Itoa(pid), "-Fn"}
+	out, err := exec.CommandContext(t.Context(), "lsof", args...).Output() //nolint:gosec // G204: see above
+	if err != nil {
+		t.Fatalf("lsof: %v", err)
+	}
+	for line := range strings.SplitSeq(string(out), "\n") {
+		if name, ok := strings.CutPrefix(line, "n"); ok {
+			return name
+		}
+	}
+	t.Fatalf("lsof printed no working directory: %q", out)
+
+	return ""
 }
 
 // mountInBackground runs mount -v for m and checks that a daemon of its

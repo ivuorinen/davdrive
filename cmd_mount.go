@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -160,12 +161,21 @@ func (a *app) spawnDaemon(m *config.Mount, password string) (*os.Process, int, e
 	}
 	defer func() { _ = readyR.Close() }()
 
-	args := []string{"daemon", "--config", a.configPath, m.Name}
+	// The daemon runs in /: left in the directory mount ran in, it would
+	// keep that volume, or another share, busy, so it could not be
+	// unmounted or ejected while the daemon runs. A relative --config or
+	// $DAVDRIVE_CONFIG is made absolute for that.
+	cfgPath, err := filepath.Abs(a.configPath)
+	if err != nil {
+		return nil, 0, err
+	}
+	args := []string{"daemon", "--config", cfgPath, m.Name}
 	if a.verbose > 0 {
 		args = append(args, "-"+strings.Repeat("v", a.verbose))
 	}
 	// Re-executes this same binary with fixed arguments; nothing reaches a shell.
 	cmd := exec.Command(exe, args...) //nolint:gosec // G204: exe is os.Executable(), not input
+	cmd.Dir = "/"
 	cmd.Stdin = strings.NewReader(password + "\n")
 	// The password travels on stdin only; the long-lived daemon does not
 	// keep it in its environment.
