@@ -61,9 +61,7 @@ Tools are pinned in `mise.toml`; Go comes from `go.mod`. Use the mise tasks rath
 
 ## Commits
 
-- Conventional Commits with a scope where one fits: `fix(go-nfs):`, `test(fsys):`, `docs(audit):`. The subject says
-  what changed; the body is `- ` bullets saying why.
-- One concern per commit. Stage by hunk when a file holds changes for more than one commit.
+- Commit messages and pull requests follow the Commits and Pull requests sections of CONTRIBUTING.md.
 - `docs/audit/findings/` is the nitpicker findings store: change it through its tools, not by hand. `INDEX.md` is
   generated.
 - Releases are SemVer tags made by `mise run release <patch|minor|major>`; see CONTRIBUTING.md.

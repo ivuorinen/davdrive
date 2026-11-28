@@ -115,3 +115,29 @@ davdrive --config /tmp/davdrive-test/config.toml unmount
 For the Linux path, run the same steps in a privileged Ubuntu container
 (`docker run --rm -it --privileged -v "$PWD":/src ubuntu:24.04`) with a `GOOS=linux` build, `nfs-common`
 installed, and a non-root user with `sudo`.
+
+## Commits
+
+- [Conventional Commits](https://www.conventionalcommits.org/) with a scope where one fits: `fix(go-nfs):`,
+  `test(fsys):`, `docs(audit):`. The subject says what changed; the body is `- ` bullets saying why.
+- The type decides where a change shows up: the release notes GoReleaser writes leave out `docs` and `test`
+  commits, with or without a scope, and list every other type.
+- One concern per commit. Stage by hunk when a file holds changes for more than one commit.
+- A bug fix comes with a test that fails without the fix.
+
+## Pull requests
+
+- Changes reach `main` through pull requests. They are merged by squashing, and the squashed commit takes the pull
+  request's title as its subject, so the title follows the commit convention above: it is the line that lands on
+  `main` and in the release notes.
+- The required check is `Lint, test and build`, and the branch has to be up to date with `main` before merging.
+  `Test (macOS)` and `Vulnerability scan` run on every pull request too; run `mise run all` before pushing.
+  CodeQL alerts of high severity or above block the merge.
+- A merge needs one approving review and every review thread resolved; CODEOWNERS requests the review from
+  @ivuorinen.
+- Changes to `internal/server`, `internal/fsys`, `internal/platform` or the vendored go-nfs need the smoke test
+  above, against a real mount.
+
+## License
+
+Contributions are licensed under the MIT licence in [LICENSE](LICENSE), the licence davdrive is distributed under.
