@@ -285,6 +285,39 @@ func TestRenameDirLeavesOtherSidecars(t *testing.T) {
 	}
 }
 
+// TestRenameOntoExistingTarget renames onto names that exist and expects
+// what rename(2) does: a directory onto a non-empty directory or a file
+// fails and changes nothing, a file onto a directory fails, and a
+// directory may replace an empty one. rclone on its own merges the two
+// directories, overwriting files of the same name.
+func TestRenameOntoExistingTarget(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "a", "f"), "from a")
+	writeFile(t, filepath.Join(dir, "b", "f"), "from b")
+	writeFile(t, filepath.Join(dir, "b", "g"), "x")
+	writeFile(t, filepath.Join(dir, "plain"), "x")
+	f := newTestFS(t, dir)
+	must(t, f.MkdirAll("finder", 0o755))
+	createSidecar(t, f, "finder/.DS_Store", "")
+
+	wantStatus(t, f.Rename("a", "b"), nfs.NFSStatusNotEmpty)
+	wantStatus(t, f.Rename("a", "finder"), nfs.NFSStatusNotEmpty)
+	wantStatus(t, f.Rename("a", "plain"), nfs.NFSStatusNotDir)
+	wantStatus(t, f.Rename("plain", "a"), nfs.NFSStatusIsDir)
+	if got := readFS(t, f, "b/f"); got != "from b" {
+		t.Fatalf("b/f = %q after a refused rename, want %q", got, "from b")
+	}
+	if !remoteExists(t, dir, "a/f") || !remoteExists(t, dir, "b/g") || !remoteExists(t, dir, "plain") {
+		t.Fatal("a refused rename moved files")
+	}
+
+	must(t, f.MkdirAll("empty", 0o755))
+	must(t, f.Rename("a", "empty"))
+	if remoteExists(t, dir, "a") || readFS(t, f, "empty/f") != "from a" {
+		t.Fatal("a directory did not replace an empty one")
+	}
+}
+
 func TestRemoveSidecar(t *testing.T) {
 	f := newTestFS(t, t.TempDir())
 	createSidecar(t, f, sideA, xattrs)
