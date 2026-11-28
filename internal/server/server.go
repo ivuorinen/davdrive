@@ -38,6 +38,14 @@ const (
 	// handleLimit is how many NFS file handles are remembered; rclone's
 	// default for serve nfs.
 	handleLimit = 1_000_000
+	// verifierLimit is how many READDIR listings are kept for cookie
+	// continuations. Each one is a full copy of a directory's entries,
+	// and every listing of a changed directory adds one, so a limit as
+	// large as handleLimit lets a folder filled one file at a time pin
+	// quadratic memory. Only listings being paged through right now are
+	// needed; an evicted one costs the client NFS4ERR_BAD_COOKIE and a
+	// fresh listing from the start.
+	verifierLimit = 1024
 )
 
 // Server is a running daemon.
@@ -250,7 +258,7 @@ func (s *Server) serveNFS() error {
 	// connections still run concurrently; fsys serializes open handles per
 	// file, which keeps the VFS cache from losing writes either way.
 	s.nfs = &nfs.Server{
-		Handler:            helpers.NewCachingHandler(h, handleLimit),
+		Handler:            helpers.NewCachingHandlerWithVerifierLimit(h, handleLimit, verifierLimit),
 		EnabledNFSVersions: []uint32{4},
 		//nolint:gosec // G115: uids are 32-bit on darwin and linux
 		Authorize: ownerOnly(uint32(os.Getuid()), func(format string, args ...any) { fs.Debugf(nil, format, args...) }),
