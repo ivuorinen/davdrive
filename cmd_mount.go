@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"slices"
 	"strconv"
 	"strings"
@@ -240,9 +241,13 @@ func (a *app) runDaemon(ctx context.Context, args []string, ready io.WriteCloser
 
 		return err
 	}
+	// Captured before the ready report lets mount mount the share: mount
+	// signals the daemon when that fails, and from then on a signal must
+	// unmount first.
+	sig := captureStop()
 	report("ok %d", srv.Port())
 	fs.Logf(nil, "Serving %s for %s on 127.0.0.1:%d", m.URL, m.Mountpoint, srv.Port())
-	serveUntilStopped(ctx, srv, m, false)
+	serveUntilStopped(ctx, srv, sig, m, false)
 	fs.Logf(nil, "Stopped")
 
 	return nil
@@ -297,13 +302,15 @@ func (a *app) mountForeground(ctx context.Context, m *config.Mount) error {
 	if err != nil {
 		return err
 	}
+	sig := captureStop()
 	if err := mountNFS(srv.Port(), m.Mountpoint, m.MountOptions); err != nil {
+		signal.Stop(sig)
 		srv.Stop(ctx)
 
 		return err
 	}
 	fs.Logf(nil, "Mounted %s at %s; press Ctrl-C to unmount", m.Name, m.Mountpoint)
-	serveUntilStopped(ctx, srv, m, true)
+	serveUntilStopped(ctx, srv, sig, m, true)
 
 	return nil
 }

@@ -5,13 +5,16 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/rclone/rclone/fs"
 	rlog "github.com/rclone/rclone/fs/log"
@@ -263,8 +266,9 @@ func TestServeUntilStoppedWhileMounted(t *testing.T) {
 	e.mounts.queue(&e.mounts.unmountErrs, errSudo, errSudo)
 
 	done := make(chan struct{})
+	sig := stopSignals(t)
 	go func() {
-		serveUntilStopped(t.Context(), srv, m, false)
+		serveUntilStopped(t.Context(), srv, sig, m, false)
 		close(done)
 	}()
 	stopped := func() bool {
@@ -295,22 +299,98 @@ func TestServeUntilStoppedWhileMounted(t *testing.T) {
 	}
 }
 
-// failedServer is a server that has already failed: Done delivers err.
-type failedServer struct {
+// stopSignals is captureStop for a test: the capture also ends with the
+// test, so a test that fails early leaves no signal caught for the next.
+func stopSignals(t *testing.T) chan os.Signal {
+	t.Helper()
+	sig := captureStop()
+	t.Cleanup(func() { signal.Stop(sig) })
+
+	return sig
+}
+
+// TestServeUntilStoppedSignalDuringUnmount sends a second SIGINT while
+// the unmount is under way, as Ctrl-C at its sudo prompt does. The process
+// must survive it with the server running, since the share is still
+// mounted, and must not retry the unmount at once for it.
+func TestServeUntilStoppedSignalDuringUnmount(t *testing.T) {
+	e := newEnv(t)
+	logs := captureLogs(t)
+	m := e.mount(t, "k")
+	e.mounts.set(m.Mountpoint)
+	errSudo := errors.New("sudo: a password is required")
+	e.mounts.queue(&e.mounts.unmountErrs, errSudo, errSudo)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	e.mounts.onUnmount = func() { once.Do(func() { close(entered); <-release }) }
+	srv := newFakeServer()
+	sig := stopSignals(t)
+	done := make(chan struct{})
+	go func() {
+		serveUntilStopped(t.Context(), srv, sig, m, true)
+		close(done)
+	}()
+	stopped := func() bool {
+		select {
+		case <-done:
+			return true
+		default:
+			return false
+		}
+	}
+
+	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(waitTimeout):
+		t.Fatal("serveUntilStopped did not start unmounting")
+	}
+	// Under default signal handling this ends the test binary.
+	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	close(release)
+	waitFor(t, "the server refuses to stop", func() bool { return logs.contains("keeps running") })
+	time.Sleep(100 * time.Millisecond)
+	if stopped() {
+		t.Fatal("serveUntilStopped returned while the share was still mounted")
+	}
+	_, unmounts := e.mounts.calls()
+	checkUnmounts(t, unmounts, m.Mountpoint, []bool{false, true})
+
+	interruptUntil(t, "serveUntilStopped returns", stopped)
+	select {
+	case <-srv.stopped:
+	default:
+		t.Error("the server was not stopped once the share was unmounted")
+	}
+}
+
+// fakeServer is a server whose failure a test controls: Done delivers
+// what is sent on done.
+type fakeServer struct {
 	done    chan error
 	stopped chan struct{}
 }
 
-func newFailedServer(err error) *failedServer {
-	s := &failedServer{done: make(chan error, 1), stopped: make(chan struct{})}
+func newFakeServer() *fakeServer {
+	return &fakeServer{done: make(chan error, 1), stopped: make(chan struct{})}
+}
+
+// newFailedServer returns a server that has already failed with err.
+func newFailedServer(err error) *fakeServer {
+	s := newFakeServer()
 	s.done <- err
 
 	return s
 }
 
-func (s *failedServer) Done() <-chan error { return s.done }
+func (s *fakeServer) Done() <-chan error { return s.done }
 
-func (s *failedServer) Stop(context.Context) { close(s.stopped) }
+func (s *fakeServer) Stop(context.Context) { close(s.stopped) }
 
 // TestServeUntilStoppedServerFailure expects a failed server to be
 // stopped even though the share cannot be unmounted: it can no longer
@@ -324,7 +404,7 @@ func TestServeUntilStoppedServerFailure(t *testing.T) {
 	e.mounts.queue(&e.mounts.unmountErrs, errBusy, errBusy)
 	srv := newFailedServer(errors.New("NFS server: listener gone"))
 
-	serveUntilStopped(t.Context(), srv, m, true)
+	serveUntilStopped(t.Context(), srv, stopSignals(t), m, true)
 
 	select {
 	case <-srv.stopped:

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/ivuorinen/davdrive/internal/config"
@@ -365,6 +366,26 @@ func TestMountForeground(t *testing.T) {
 	}
 	if !logs.contains("press Ctrl-C to unmount") {
 		t.Errorf("log = %q, want the Ctrl-C hint", logs)
+	}
+}
+
+// TestMountForegroundSignalWhileMounting sends SIGINT while the mount
+// tool runs: once it has mounted, the signal must unmount the share and
+// stop the server, not end the process under the live mount.
+func TestMountForegroundSignalWhileMounting(t *testing.T) {
+	e := newEnv(t)
+	captureLogs(t)
+	m := e.mount(t, "k")
+	// Under default signal handling this ends the test binary.
+	e.mounts.onMount = func() { _ = syscall.Kill(os.Getpid(), syscall.SIGINT) }
+
+	if err := execute(t.Context(), "mount", "-f"); err != nil {
+		t.Fatalf("mount -f = %v, want nil", err)
+	}
+	_, unmounts := e.mounts.calls()
+	checkUnmounts(t, unmounts, m.Mountpoint, []bool{false})
+	if !notRunning(t.Context(), m) {
+		t.Error("the server still answers after mount -f returned")
 	}
 }
 
