@@ -53,8 +53,8 @@ func TestMountError(t *testing.T) {
 		t.Skip("mount.nfs is installed, and sudo would prompt for a password")
 	}
 	err := Mount(2049, missingMountpoint, []string{"soft"})
-	if want := "mount -t nfs -o vers=4.0,proto=tcp,port=2049,soft 127.0.0.1:/ " + missingMountpoint; err == nil ||
-		!strings.Contains(err.Error(), want) {
+	want := "mount -t nfs -o vers=4.0,proto=tcp,nosuid,nodev,port=2049,soft 127.0.0.1:/ " + missingMountpoint
+	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("Mount = %v, want an error naming %q", err, want)
 	}
 }

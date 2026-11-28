@@ -180,6 +180,10 @@ Files (`$XDG_STATE_HOME` defaults to `~/.local/state`, `$XDG_CACHE_HOME` to `~/.
   carrying the mounting user's uid or root's, and on Linux only connections from reserved ports, which only root,
   and so only the kernel NFS client, can open. macOS lets any user bind those ports, so there a local program that
   speaks NFS itself and claims your uid gets in. On a Mac shared with untrusted accounts, unmount when not in use.
+- A share whose server died stays mounted until `unmount --force` clears it, and the kernel keeps reconnecting to
+  the dead server's port. Another local account can bind that port and receive the mount's reads and writes, so
+  clear the mount as soon as `status` reports no server. The share is always mounted `nosuid,nodev`, so such a
+  server cannot hand out setuid programs or device nodes.
 - Linux: mounting and unmounting need `sudo`. A server stopped by a signal (logout, `kill`) unmounts first; when
   that needs a `sudo` password it cannot ask for, the server keeps running and logs the command to run, rather than
   leave a hung mount behind. If the server dies, `unmount --force` clears the mount.

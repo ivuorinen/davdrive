@@ -8,9 +8,13 @@ import (
 )
 
 // Mount mounts the NFSv4 export served on 127.0.0.1:port at mountpoint.
-// macOS lets the owner of the mountpoint mount NFS without root.
+// macOS lets the owner of the mountpoint mount NFS without root. The kernel
+// forces nosuid and nodev on a non-root mount, but not on one made under
+// sudo; passing them keeps a mount made by root just as safe once a dead
+// server's unprivileged port can be bound by another local account. Only
+// an explicit suid or dev in the user's options undoes them.
 func Mount(port int, mountpoint string, options []string) error {
-	opts := append([]string{"vers=4", "port=" + strconv.Itoa(port)}, options...)
+	opts := append([]string{"vers=4", "nosuid", "nodev", "port=" + strconv.Itoa(port)}, options...)
 
 	return run("/sbin/mount_nfs", "-o", strings.Join(opts, ","), "127.0.0.1:/", mountpoint)
 }
