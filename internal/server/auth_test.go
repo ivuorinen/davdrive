@@ -3,8 +3,10 @@ package server
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -25,28 +27,45 @@ func authSysBody(machine string, uid, gid uint32) []byte {
 	return binary.BigEndian.AppendUint32(b, 0) // no supplementary gids
 }
 
+// TestOwnerOnly checks each admission decision and that every refusal is
+// logged with what was refused: the flavor, a malformed credential, or the
+// uid that is neither the owner's nor root's.
 func TestOwnerOnly(t *testing.T) {
-	const owner = 501
-	allow := ownerOnly(owner)
+	const (
+		owner     = 501
+		malformed = "malformed AUTH_SYS"
+	)
+	var logged []string
+	allow := ownerOnly(owner, func(format string, args ...any) {
+		logged = append(logged, fmt.Sprintf(format, args...))
+	})
 	for _, tc := range []struct {
 		name         string
 		proc, flavor uint32
 		body         []byte
 		want         bool
+		log          string // wanted in the refusal's log line; empty when admitted
 	}{
-		{"owner", 1, authSys, authSysBody("mac", owner, 20), true},
-		{"root", 1, authSys, authSysBody("mac", 0, 0), true},
-		{"other user", 1, authSys, authSysBody("mac", 502, 20), false},
-		{"name length a multiple of 4", 1, authSys, authSysBody("hostname", owner, 20), true},
-		{"unpadded name length", 1, authSys, authSysBody("abcde", 502, 20), false},
-		{"AUTH_NULL compound", 1, 0, nil, false},
-		{"AUTH_NULL ping", rpcProcNull, 0, nil, true},
-		{"truncated body", 1, authSys, authSysBody("mac", owner, 20)[:10], false},
-		{"credential shorter than its header", 1, authSys, make([]byte, 4), false},
-		{"oversized name", 1, authSys, binary.BigEndian.AppendUint32(make([]byte, 4), 4096), false},
+		{"owner", 1, authSys, authSysBody("mac", owner, 20), true, ""},
+		{"root", 1, authSys, authSysBody("mac", 0, 0), true, ""},
+		{"other user", 1, authSys, authSysBody("mac", 502, 20), false, "uid 502: only uid 501 and root"},
+		{"name length a multiple of 4", 1, authSys, authSysBody("hostname", owner, 20), true, ""},
+		{"unpadded name length", 1, authSys, authSysBody("abcde", 502, 20), false, "uid 502"},
+		{"AUTH_NULL compound", 1, 0, nil, false, "flavor 0 is not AUTH_SYS"},
+		{"AUTH_NULL ping", rpcProcNull, 0, nil, true, ""},
+		{"truncated body", 1, authSys, authSysBody("mac", owner, 20)[:10], false, malformed},
+		{"credential shorter than its header", 1, authSys, make([]byte, 4), false, malformed},
+		{"oversized name", 1, authSys, binary.BigEndian.AppendUint32(make([]byte, 4), 4096), false, malformed},
 	} {
+		logged = nil
 		if got := allow(tc.proc, tc.flavor, tc.body); got != tc.want {
 			t.Errorf("%s: allowed = %v, want %v", tc.name, got, tc.want)
+		}
+		switch {
+		case tc.log == "" && len(logged) != 0:
+			t.Errorf("%s: admitted call logged %q", tc.name, logged)
+		case tc.log != "" && (len(logged) != 1 || !strings.Contains(logged[0], tc.log)):
+			t.Errorf("%s: logged %q, want one line mentioning %q", tc.name, logged, tc.log)
 		}
 	}
 }

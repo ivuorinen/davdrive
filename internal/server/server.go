@@ -252,7 +252,8 @@ func (s *Server) serveNFS() error {
 	s.nfs = &nfs.Server{
 		Handler:            helpers.NewCachingHandler(h, handleLimit),
 		EnabledNFSVersions: []uint32{4},
-		Authorize:          ownerOnly(uint32(os.Getuid())), //nolint:gosec // G115: uids are 32-bit on darwin and linux
+		//nolint:gosec // G115: uids are 32-bit on darwin and linux
+		Authorize: ownerOnly(uint32(os.Getuid()), func(format string, args ...any) { fs.Debugf(nil, format, args...) }),
 	}
 	if runtime.GOOS == "linux" {
 		ln = reservedPortListener{ln}

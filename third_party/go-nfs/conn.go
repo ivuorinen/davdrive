@@ -276,7 +276,7 @@ func (c *conn) handle(ctx context.Context, w *response) error {
 	// Authorize runs before the handler, so a refused call touches no
 	// state. (Changed for davdrive; see ../go-nfs-UPSTREAM.md.)
 	if authorize := c.Server.Authorize; authorize != nil && !authorize(w.req.Proc, w.req.Cred.Flavor, w.req.Cred.Body) {
-		Log.Debugf("Refused %v: credential flavor %d not authorized", w.req, w.req.Cred.Flavor)
+		Log.Debugf("Refused %v: credential not authorized (flavor %d)", w.req, w.req.Cred.Flavor)
 		if err := w.drain(ctx); err != nil {
 			return err
 		}

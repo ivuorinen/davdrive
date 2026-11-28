@@ -37,17 +37,33 @@ const (
 // (reservedPortListener) stops unprivileged programs from connecting at
 // all; macOS lets any user bind 0.0.0.0 below 1024, so there this check is
 // the only barrier and a forged credential passes it.
-func ownerOnly(uid uint32) func(proc, flavor uint32, body []byte) bool {
+//
+// Each refusal goes to logf with the flavor and uid that were refused, the
+// only place they are known; go-nfs's own refusal line names neither
+// cause. The daemon passes a debug logger, which logs only at -vv.
+func ownerOnly(uid uint32, logf func(format string, args ...any)) func(proc, flavor uint32, body []byte) bool {
 	return func(proc, flavor uint32, body []byte) bool {
 		if proc == rpcProcNull {
 			return true
 		}
 		if flavor != authSys {
+			logf("Refused NFS call: credential flavor %d is not AUTH_SYS", flavor)
+
 			return false
 		}
 		caller, ok := authSysUID(body)
+		switch {
+		case !ok:
+			logf("Refused NFS call: malformed AUTH_SYS credential")
 
-		return ok && (caller == uid || caller == 0)
+			return false
+		case caller != uid && caller != 0:
+			logf("Refused NFS call from uid %d: only uid %d and root are admitted", caller, uid)
+
+			return false
+		}
+
+		return true
 	}
 }
 

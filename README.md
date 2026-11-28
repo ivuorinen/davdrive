@@ -130,7 +130,8 @@ Unmounted test
 | `status [name...]`           | Shows mount state, server, upload queue and cache use for each share.         |
 | `completion bash\|zsh\|fish` | Prints a shell completion script.                                             |
 
-`-v` logs more; `-vv` logs debug output, including each NFS operation that fails.
+`-v` logs more; `-vv` logs debug output, including each NFS operation that fails and each NFS call refused because
+it does not come from the mounting user.
 
 Ctrl-C while `unmount` waits stops the waiting, not the uploads: the server finishes them in the background. If the
 server is killed with uploads pending, the changed files stay in the cache and upload on the next `mount`.

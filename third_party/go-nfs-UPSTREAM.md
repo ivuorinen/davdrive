@@ -63,7 +63,8 @@ Upstream pull request text:
 `Server.Authorize`, when set, sees the procedure number and the credential (flavor and opaque body) of every call
 that has a handler, before dispatch; a refusal is answered with `MSG_DENIED` / `AUTH_ERROR` (`AUTH_TOOWEAK`).
 davdrive uses it to accept only the mounting user's AUTH_SYS uid (and root), because the server listens on a TCP
-port every local account can reach.
+port every local account can reach. go-nfs logs each refusal at debug level as `Refused <call>: credential not
+authorized (flavor <n>)`; the hook knows why it refused and logs the reason itself.
 
 Denials exposed two encoding bugs in every `MSG_DENIED` reply, found with a raw RPC client:
 
