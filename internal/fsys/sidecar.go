@@ -178,16 +178,26 @@ func (s *sidecars) rename(from, to string) error {
 }
 
 // renameDir carries the sidecars below a renamed directory along with it.
+// A sidecar already at a destination name is replaced and its bytes
+// freed. All are taken out before any is put back, so that a moved
+// sidecar is never visited again when to lies below from.
 func (s *sidecars) renameDir(from, to string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	prefix := from + "/"
+	var moved []*sidecar
 	for name, sc := range s.files {
-		if rest, ok := strings.CutPrefix(name, prefix); ok {
+		if strings.HasPrefix(name, prefix) {
+			moved = append(moved, sc)
 			delete(s.files, name)
-			sc.name = to + "/" + rest
-			s.files[sc.name] = sc
 		}
+	}
+	for _, sc := range moved {
+		sc.name = to + "/" + strings.TrimPrefix(sc.name, prefix)
+		if old, ok := s.files[sc.name]; ok {
+			s.drop(old)
+		}
+		s.files[sc.name] = sc
 	}
 }
 

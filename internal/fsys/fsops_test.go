@@ -318,6 +318,27 @@ func TestRenameOntoExistingTarget(t *testing.T) {
 	}
 }
 
+// TestRenameDirFreesReplacedSidecars moves a directory's sidecars onto
+// names another directory's sidecars hold, and expects the replaced
+// ones' bytes to leave sidecarLimit's count.
+func TestRenameDirFreesReplacedSidecars(t *testing.T) {
+	s := newSidecars(0, 0)
+	for name, data := range map[string]string{"a/.DS_Store": "abcd", "b/.DS_Store": "12345678", "a/x/._y": "z"} {
+		h, err := s.open(name, os.O_RDWR|os.O_CREATE, 0o644)
+		must(t, err)
+		_, err = h.Write([]byte(data))
+		must(t, err)
+	}
+	s.renameDir("a", "b")
+	stored := 0
+	for _, sc := range s.files {
+		stored += len(sc.data)
+	}
+	if s.size != int64(stored) || stored != 5 {
+		t.Fatalf("store counts %d bytes and holds %d; want 5 and 5", s.size, stored)
+	}
+}
+
 // TestWriteToDetachedSidecar writes through handles opened before their
 // sidecar was removed or renamed over, as a WRITE on one NFS connection
 // racing a REMOVE or RENAME on another does, and expects the write
