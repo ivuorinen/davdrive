@@ -37,7 +37,18 @@ func nfs4OnRead(c *nfs4Compound, args io.Reader, res io.Writer) nfs4Status {
 	}
 	defer func() { _ = file.Close() }()
 
-	data := make([]byte, req.Count)
+	// The buffer is sized to what the file holds past the offset, not to
+	// the client's count, so a READ of a small file allocates little.
+	// (Changed for davdrive; see ../go-nfs-UPSTREAM.md.)
+	count := uint64(req.Count)
+	if info, statErr := current.fs.Stat(current.fullPath()); statErr == nil && info.Size() >= 0 {
+		if size := uint64(info.Size()); req.Offset >= size {
+			count = 0
+		} else if size-req.Offset < count {
+			count = size - req.Offset
+		}
+	}
+	data := make([]byte, count)
 	n, err := file.ReadAt(data, int64(req.Offset))
 	if err != nil && !errors.Is(err, io.EOF) {
 		return nfs4StatusFromErr(err)

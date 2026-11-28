@@ -2,12 +2,12 @@
 
 `third_party/go-nfs` is [willscott/go-nfs](https://github.com/willscott/go-nfs) at commit
 `19d471546678bc0ab58ac2de14b043228a4d2468` (master, 2026-11-24, untagged: NFSv4 support is not in a release yet)
-with the seven patches below applied; the patch files sit in that directory too. Tests, examples, CI files,
+with the eight patches below applied; the patch files sit in that directory too. Tests, examples, CI files,
 upstream's own docs and the unused `helpers/memfs` package are left out. `go.mod` at the repository root points
 there with a `replace` directive.
 
-Delete `third_party/go-nfs`, this file and the `replace` once upstream releases a version with all seven fixes, then
-require that version.
+Delete `third_party/go-nfs`, this file and the `replace` once upstream releases a version with all eight fixes,
+then require that version.
 
 ## Updating to a newer upstream commit
 
@@ -23,7 +23,7 @@ git apply --directory=third_party/go-nfs --exclude='*_test.go' \
   third_party/go-nfs/hidden-system-attrs.patch third_party/go-nfs/rpc-auth.patch \
   third_party/go-nfs/accept-retry.patch third_party/go-nfs/create-exists.patch \
   third_party/go-nfs/rename-handles.patch third_party/go-nfs/rename-locks.patch \
-  third_party/go-nfs/setattr-stat-error.patch
+  third_party/go-nfs/setattr-stat-error.patch third_party/go-nfs/compound-limits.patch
 (cd third_party/go-nfs && go mod tidy)
 ```
 
@@ -195,3 +195,25 @@ Upstream pull request text:
 > reports success, echoes the requested mask as `attrsset`, and sets nothing. With a filesystem whose `Lstat`
 > fails with `EIO`, a `SETATTR` of size 0 on a 10-byte file answered `NFS4_OK` and left 10 bytes. This returns the
 > error as `NFSStatusIO`; the new test sees `NFS4ERR_IO` with an empty `attrsset`. `go test ./...` passes.
+
+## `compound-limits.patch`: bound COMPOUND operations, reply size and READ buffers
+
+`nfs4OnCompound` ran as many operations as the client listed and held every result in memory until the reply was
+written, and `READ` allocated the client's count (up to 16 MiB) whatever the file's size. One request of a few
+hundred bytes, eight `READ`s of 16 MiB, built a 128 MiB reply; a 16 MiB request fits about 500,000 of them,
+enough to kill the daemon. The patch refuses a COMPOUND of more than 64 operations before running any, answering
+the first one `NFS4ERR_RESOURCE` as knfsd does (it accepts 50 for NFSv4.0); answers `NFS4ERR_RESOURCE` to the
+operation whose result would take the results past 32 MiB, and stops there; and sizes a `READ` buffer to what the
+file holds past the offset.
+
+Upstream pull request text:
+
+> **nfs4: bound the operations and reply size of a COMPOUND**
+>
+> The operation count is client-supplied and every result is kept until the reply is written, while `READ`
+> allocates `Count` bytes (clamped to `MaxRead`) regardless of file size. A COMPOUND of `PUTROOTFH`, `LOOKUP`
+> and eight `READ`s with count `0xffffffff` builds a 128 MiB reply from a 288-byte request. This refuses more
+> than 64 operations with `NFS4ERR_RESOURCE` on the first result, as knfsd does; answers `NFS4ERR_RESOURCE` to
+> the operation that would take the results past `2*MaxRead` (RFC 7530 section 15.2); and sizes the `READ`
+> buffer from a `Stat` of the file. New tests cover each bound and the allocation of a `READ` of a small file;
+> `go test ./...` passes.

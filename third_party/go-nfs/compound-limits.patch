@@ -1,0 +1,197 @@
+--- a/nfs4.go
++++ b/nfs4.go
+@@ -33,6 +33,16 @@
+ 	// other than WRITE data, so a malformed length cannot make the decoder
+ 	// allocate much memory.
+ 	nfs4ArgLimit = 64 << 10
++
++	// A COMPOUND's results are held in memory until the reply is written,
++	// and the operation count comes from the client. nfs4MaxOps bounds the
++	// count, above the 50 that Linux knfsd accepts for NFSv4.0 and the
++	// handful kernel clients send; nfs4MaxReply bounds the results' total
++	// size, room for one maximal READ and the operations around it. An
++	// operation past either bound answers NFS4ERR_RESOURCE (RFC 7530
++	// section 15.2). (Changed for davdrive; see ../go-nfs-UPSTREAM.md.)
++	nfs4MaxOps   = 64
++	nfs4MaxReply = 2 * nfs4MaxRead
+ )
+ 
+ type nfs4Status uint32
+@@ -227,9 +237,23 @@
+ 	if args.MinorVersion != 0 {
+ 		return nfs4WriteCompound(w, nfs4ErrMinorVersMismatch, args.Tag, nil)
+ 	}
++	if opCount > nfs4MaxOps {
++		// Refused before any operation runs, as knfsd does: the reply
++		// carries the first operation's result, NFS4ERR_RESOURCE.
++		opNum, err := xdr.ReadUint32(w.req.Body)
++		if err != nil {
++			return nfs4WriteCompound(w, nfs4ErrBadXDR, args.Tag, nil)
++		}
++		op := nfs4Op(opNum)
++		if _, ok := nfs4OpHandlers[op]; !ok {
++			op = nfs4OpIllegal
++		}
++		return nfs4WriteCompound(w, nfs4ErrResource, args.Tag, []nfs4Result{{op: op, status: nfs4ErrResource}})
++	}
+ 
+ 	c := &nfs4Compound{ctx: ctx, w: w, handler: userHandle}
+ 	var results []nfs4Result
++	replyBytes := 0
+ 	status := nfs4OK
+ 	for i := uint32(0); i < opCount && status == nfs4OK; i++ {
+ 		opNum, err := xdr.ReadUint32(w.req.Body)
+@@ -245,6 +269,14 @@
+ 		}
+ 		var body bytes.Buffer
+ 		status = handler(c, w.req.Body, &body)
++		if replyBytes += body.Len(); replyBytes > nfs4MaxReply {
++			body.Reset()
++			status = nfs4ErrResource
++			if op == nfs4OpSetAttr {
++				// SETATTR4res carries attrsset whatever the status.
++				_ = nfs4Encode(&body, nfs4Bitmap(nil))
++			}
++		}
+ 		if status != nfs4OK {
+ 			Log.Debugf("nfs4 op %d returned status %d", op, status)
+ 		}
+--- a/nfs4_onread.go
++++ b/nfs4_onread.go
+@@ -37,7 +37,18 @@
+ 	}
+ 	defer func() { _ = file.Close() }()
+ 
+-	data := make([]byte, req.Count)
++	// The buffer is sized to what the file holds past the offset, not to
++	// the client's count, so a READ of a small file allocates little.
++	// (Changed for davdrive; see ../go-nfs-UPSTREAM.md.)
++	count := uint64(req.Count)
++	if info, statErr := current.fs.Stat(current.fullPath()); statErr == nil && info.Size() >= 0 {
++		if size := uint64(info.Size()); req.Offset >= size {
++			count = 0
++		} else if size-req.Offset < count {
++			count = size - req.Offset
++		}
++	}
++	data := make([]byte, count)
+ 	n, err := file.ReadAt(data, int64(req.Offset))
+ 	if err != nil && !errors.Is(err, io.EOF) {
+ 		return nfs4StatusFromErr(err)
+--- a/nfs4_test.go
++++ b/nfs4_test.go
+@@ -7,6 +7,7 @@
+ 	"io"
+ 	"net"
+ 	"os"
++	"runtime"
+ 	"strings"
+ 	"syscall"
+ 	"testing"
+@@ -389,6 +390,106 @@
+ 	}
+ }
+ 
++// nfs4ExpectNoMoreResults fails the test unless r is exhausted.
++func nfs4ExpectNoMoreResults(t *testing.T, r io.Reader) {
++	t.Helper()
++	if rest, _ := io.ReadAll(r); len(rest) != 0 {
++		t.Fatalf("%d bytes of further results, want none", len(rest))
++	}
++}
++
++// nfs4TestSizedFile creates name in fs holding size bytes.
++func nfs4TestSizedFile(t *testing.T, fs billy.Filesystem, name string, size int) {
++	t.Helper()
++	f, err := fs.Create(name)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if _, err := f.Write(make([]byte, size)); err != nil {
++		t.Fatal(err)
++	}
++	_ = f.Close()
++}
++
++// The operation count comes from the client, and every result is held in
++// memory until the reply is written. A COMPOUND of more than nfs4MaxOps
++// operations is refused before any runs, with the first operation's result
++// NFS4ERR_RESOURCE, as knfsd answers.
++func TestNFSv4CompoundOpCountIsBounded(t *testing.T) {
++	srv, handler, _ := newNFS4TestServer(t)
++	ops := make([]nfs4TestOp, nfs4MaxOps+1)
++	for i := range ops {
++		ops[i] = nfs4TestOp{nfs4OpPutRootFH, nil}
++	}
++
++	if status, _ := nfs4RunCompound(t, srv, handler, ops[:nfs4MaxOps]...); status != nfs4OK {
++		t.Fatalf("%d operations: status = %d", nfs4MaxOps, status)
++	}
++	status, resp := nfs4RunCompound(t, srv, handler, ops...)
++	if status != nfs4ErrResource {
++		t.Fatalf("%d operations: status = %d, want RESOURCE", len(ops), status)
++	}
++	nfs4ExpectOp(t, resp, nfs4OpPutRootFH, nfs4ErrResource, nil)
++	nfs4ExpectNoMoreResults(t, resp)
++}
++
++// The results of one COMPOUND add up to at most nfs4MaxReply bytes: the
++// operation that would pass it answers NFS4ERR_RESOURCE and the COMPOUND
++// stops. Repeated maximal READs used to build a reply of any size the
++// request asked for, in memory.
++func TestNFSv4CompoundReplyIsBounded(t *testing.T) {
++	srv, handler, fs := newNFS4TestServer(t)
++	nfs4TestSizedFile(t, fs, "big", nfs4MaxRead)
++	read := nfs4TestOp{nfs4OpRead, nfs4ReadArgs{Count: nfs4MaxRead}}
++
++	status, resp := nfs4RunCompound(t, srv, handler,
++		nfs4TestOp{nfs4OpPutRootFH, nil},
++		nfs4TestOp{nfs4OpLookup, nfs4LookupArgs{Name: "big"}},
++		read, read, read)
++	if status != nfs4ErrResource {
++		t.Fatalf("status = %d, want RESOURCE", status)
++	}
++	nfs4ExpectOp(t, resp, nfs4OpPutRootFH, nfs4OK, nil)
++	nfs4ExpectOp(t, resp, nfs4OpLookup, nfs4OK, nil)
++	var res nfs4ReadRes
++	nfs4ExpectOp(t, resp, nfs4OpRead, nfs4OK, &res)
++	if len(res.Data) != nfs4MaxRead {
++		t.Fatalf("first READ returned %d bytes, want %d", len(res.Data), nfs4MaxRead)
++	}
++	nfs4ExpectOp(t, resp, nfs4OpRead, nfs4ErrResource, nil)
++	nfs4ExpectNoMoreResults(t, resp)
++}
++
++// READ sizes its buffer to what the file holds. It used to allocate the
++// client's count, up to nfs4MaxRead, whatever the file's size.
++func TestNFSv4ReadAllocatesForTheFileNotTheCount(t *testing.T) {
++	srv, handler, fs := newNFS4TestServer(t)
++	nfs4TestSizedFile(t, fs, "small", 10)
++	ops := []nfs4TestOp{
++		{nfs4OpPutRootFH, nil},
++		{nfs4OpLookup, nfs4LookupArgs{Name: "small"}},
++		{nfs4OpRead, nfs4ReadArgs{Count: ^uint32(0)}},
++	}
++
++	var before, after runtime.MemStats
++	runtime.ReadMemStats(&before)
++	status, resp := nfs4RunCompound(t, srv, handler, ops...)
++	runtime.ReadMemStats(&after)
++	if status != nfs4OK {
++		t.Fatalf("status = %d", status)
++	}
++	nfs4ExpectOp(t, resp, nfs4OpPutRootFH, nfs4OK, nil)
++	nfs4ExpectOp(t, resp, nfs4OpLookup, nfs4OK, nil)
++	var res nfs4ReadRes
++	nfs4ExpectOp(t, resp, nfs4OpRead, nfs4OK, &res)
++	if len(res.Data) != 10 || !res.EOF {
++		t.Fatalf("READ = %d bytes, eof %t; want 10 bytes and eof", len(res.Data), res.EOF)
++	}
++	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 1<<20 {
++		t.Fatalf("a READ of a 10-byte file allocated %d bytes", allocated)
++	}
++}
++
+ func TestNFSv4LockThroughCompound(t *testing.T) {
+ 	srv, handler, _ := newNFS4TestServer(t)
+ 	unchecked := &nfs4CreateHow{Mode: nfs4CreateUnchecked}

@@ -33,6 +33,16 @@ const (
 	// other than WRITE data, so a malformed length cannot make the decoder
 	// allocate much memory.
 	nfs4ArgLimit = 64 << 10
+
+	// A COMPOUND's results are held in memory until the reply is written,
+	// and the operation count comes from the client. nfs4MaxOps bounds the
+	// count, above the 50 that Linux knfsd accepts for NFSv4.0 and the
+	// handful kernel clients send; nfs4MaxReply bounds the results' total
+	// size, room for one maximal READ and the operations around it. An
+	// operation past either bound answers NFS4ERR_RESOURCE (RFC 7530
+	// section 15.2). (Changed for davdrive; see ../go-nfs-UPSTREAM.md.)
+	nfs4MaxOps   = 64
+	nfs4MaxReply = 2 * nfs4MaxRead
 )
 
 type nfs4Status uint32
@@ -227,9 +237,23 @@ func nfs4OnCompound(ctx context.Context, w *response, userHandle Handler) error 
 	if args.MinorVersion != 0 {
 		return nfs4WriteCompound(w, nfs4ErrMinorVersMismatch, args.Tag, nil)
 	}
+	if opCount > nfs4MaxOps {
+		// Refused before any operation runs, as knfsd does: the reply
+		// carries the first operation's result, NFS4ERR_RESOURCE.
+		opNum, err := xdr.ReadUint32(w.req.Body)
+		if err != nil {
+			return nfs4WriteCompound(w, nfs4ErrBadXDR, args.Tag, nil)
+		}
+		op := nfs4Op(opNum)
+		if _, ok := nfs4OpHandlers[op]; !ok {
+			op = nfs4OpIllegal
+		}
+		return nfs4WriteCompound(w, nfs4ErrResource, args.Tag, []nfs4Result{{op: op, status: nfs4ErrResource}})
+	}
 
 	c := &nfs4Compound{ctx: ctx, w: w, handler: userHandle}
 	var results []nfs4Result
+	replyBytes := 0
 	status := nfs4OK
 	for i := uint32(0); i < opCount && status == nfs4OK; i++ {
 		opNum, err := xdr.ReadUint32(w.req.Body)
@@ -245,6 +269,14 @@ func nfs4OnCompound(ctx context.Context, w *response, userHandle Handler) error 
 		}
 		var body bytes.Buffer
 		status = handler(c, w.req.Body, &body)
+		if replyBytes += body.Len(); replyBytes > nfs4MaxReply {
+			body.Reset()
+			status = nfs4ErrResource
+			if op == nfs4OpSetAttr {
+				// SETATTR4res carries attrsset whatever the status.
+				_ = nfs4Encode(&body, nfs4Bitmap(nil))
+			}
+		}
 		if status != nfs4OK {
 			Log.Debugf("nfs4 op %d returned status %d", op, status)
 		}
