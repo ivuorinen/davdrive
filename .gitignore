@@ -5,9 +5,6 @@
 /dist/
 /build/
 
-# Written by mise when it installs the tools pinned in mise.toml; versions stay pinned there.
-/mise.lock
-
 # Temporary files
 /.tmp/
 *.tmp

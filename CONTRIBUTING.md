@@ -4,7 +4,8 @@
 
 - Go 1.27.4 or newer (`go.mod`).
 - [mise](https://mise.jdx.dev), which installs the pinned tools in `mise.toml`: golangci-lint v2 (configured by
-  `.golangci.yml`), govulncheck, goreleaser, svu and gobco.
+  `.golangci.yml`), govulncheck, goreleaser, svu and gobco. `mise.lock` holds their download checksums
+  for linux and macOS on x64 and arm64.
 - [markdownlint-cli2](https://github.com/DavidAnson/markdownlint-cli2) and
   [editorconfig-checker](https://github.com/editorconfig-checker/editorconfig-checker) for the Markdown and
   whitespace rules in `.markdownlint.json` and `.editorconfig`.
@@ -28,7 +29,7 @@
 is the same gate as CI:
 
 ```sh
-mise install         # golangci-lint, govulncheck, goreleaser, svu, gobco at the pinned versions
+mise install         # the pinned tools, checked against mise.lock
 mise run all         # lint, test-race, vuln, build: the CI gates
 
 mise run build       # ./davdrive for this platform
@@ -44,6 +45,9 @@ editorconfig-checker
 
 `test-race` skips `TestConcurrentWrites` under the race detector, because it reaches a data race inside rclone
 ([#2](https://github.com/ivuorinen/davdrive/issues/2)), and runs it once more without it.
+
+When `mise.toml`'s tools change, `mise lock` updates `mise.lock` for the four platforms in its `lockfile_platforms`
+setting; commit both. CI installs with `--locked` and fails on a tool the lockfile does not list.
 
 The lint runs for both `GOOS` values: `internal/platform` has a darwin and a linux implementation, and each build
 sees only one of them. `.golangci.yml` sets `fix: true`, so a plain `golangci-lint run ./...` rewrites the files

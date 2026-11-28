@@ -6,8 +6,17 @@
 # single source of truth (CI's release job reads the same file through
 # setup-go). Reading go.mod is off by default in mise, so it is enabled here for
 # go alone.
+#
+# mise.lock records each tool's download URL and sha256 for the platforms CI and
+# developers use; installs from it refuse a replaced release asset. lockfile
+# keeps it current when tools change, lockfile_platforms keeps all four
+# platforms in it whichever machine rewrites it, and jdx/mise-action installs
+# with --locked when it is present, so in CI a tool missing from it fails
+# instead of being resolved.
 [settings]
 idiomatic_version_file_enable_tools = ["go"]
+lockfile = true
+lockfile_platforms = ["linux-x64", "linux-arm64", "macos-arm64", "macos-x64"]
 
 # Renovate's mise manager bumps these, so a version change is always a commit.
 # golangci-lint replaces gh-history's staticcheck: it runs staticcheck among its

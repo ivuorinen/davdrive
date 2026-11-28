@@ -36,6 +36,7 @@ Tools are pinned in `mise.toml`; Go comes from `go.mod`. Use the mise tasks rath
   `.golangci.yml` sets `fix: true`.
 - Markdown and whitespace: `markdownlint-cli2 README.md CONTRIBUTING.md AGENTS.md third_party/go-nfs-UPSTREAM.md`
   and `editorconfig-checker`. Markdown lines stay within 120 characters.
+- A tool change in `mise.toml` comes with the `mise.lock` that `mise lock` writes for it.
 
 ## Code
 

@@ -12,9 +12,11 @@ on:
 permissions: {}
 
 # Go and every tool come from mise.toml (Go through go.mod), so CI runs the same
-# versions and the same tasks as `mise run all` locally. mise itself is pinned:
-# an unpinned tool changes CI behaviour without a commit. Renovate bumps it via
-# the customManagers:githubActionsVersions preset, and the tools via mise.toml.
+# versions and the same tasks as `mise run all` locally. mise-action installs
+# them with --locked, checking each download against the sha256 in mise.lock.
+# mise itself is pinned: an unpinned tool changes CI behaviour without a commit.
+# Renovate bumps it via the customManagers:githubActionsVersions preset, and the
+# tools via mise.toml.
 env:
   # renovate: datasource=github-releases depName=jdx/mise
   MISE_VERSION: v2026.11.10
