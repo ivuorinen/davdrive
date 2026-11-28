@@ -40,9 +40,10 @@ archives:
 changelog:
   sort: asc
   filters:
+    # Matched against the commit subject; the scope and the breaking-change
+    # marker are optional, so docs(audit): and test(fsys): are left out too.
     exclude:
-      - "^docs:"
-      - "^test:"
+      - "^(docs|test)(\\(.+\\))?!?:"
 
 signs:
   - cmd: cosign
