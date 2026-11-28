@@ -4,12 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/ivuorinen/davdrive/internal/config"
@@ -47,9 +49,13 @@ func TestParseReady(t *testing.T) {
 // mount, or both.
 func TestMountResume(t *testing.T) {
 	errMount := errors.New("mount_nfs: permission denied")
+	const moved = "the server for k serves /elsewhere, not "
 	for _, tc := range []struct {
-		name       string
-		reply      http.HandlerFunc
+		name string
+		// status is what the share's server reports; its Mountpoint
+		// defaults to the share's own.
+		status     *server.Status
+		broken     bool // a control socket that answers with errors
 		mounted    bool
 		mountErr   error
 		wantOut    func(m *config.Mount) string
@@ -58,18 +64,18 @@ func TestMountResume(t *testing.T) {
 	}{
 		{
 			name:    "already mounted",
-			reply:   statusReply(server.Status{Port: 2049}),
+			status:  &server.Status{Port: 2049},
 			mounted: true,
 			wantOut: func(m *config.Mount) string { return "k is already mounted at " + m.Mountpoint + "\n" },
 		},
 		{
 			name:    "stopping",
-			reply:   statusReply(server.Status{Port: 2049, Stopping: true}),
+			status:  &server.Status{Port: 2049, Stopping: true},
 			wantErr: "k is stopping; wait for it to finish (davdrive status k)",
 		},
 		{
 			name:       "server outlived its mount",
-			reply:      statusReply(server.Status{Port: 4321}),
+			status:     &server.Status{Port: 4321},
 			mountPorts: []int{4321},
 			wantOut: func(m *config.Mount) string {
 				return "Mounted k at " + m.Mountpoint + " (log: " + m.LogPath() + ")\n"
@@ -77,10 +83,21 @@ func TestMountResume(t *testing.T) {
 		},
 		{
 			name:       "server outlived its mount, mounting fails",
-			reply:      statusReply(server.Status{Port: 4321}),
+			status:     &server.Status{Port: 4321},
 			mountErr:   errMount,
 			mountPorts: []int{4321},
 			wantErr:    errMount.Error(),
+		},
+		{
+			name:    "server serves another mountpoint",
+			status:  &server.Status{Port: 4321, Mountpoint: "/elsewhere"},
+			wantErr: moved,
+		},
+		{
+			name:    "server serves another mountpoint, this one mounted",
+			status:  &server.Status{Port: 4321, Mountpoint: "/elsewhere"},
+			mounted: true,
+			wantErr: moved,
 		},
 		{
 			name:    "stale mount refused",
@@ -89,15 +106,22 @@ func TestMountResume(t *testing.T) {
 		},
 		{
 			name:    "server not answering refused",
-			reply:   brokenReply,
+			broken:  true,
 			wantErr: "the server for k does not answer (status request: 500 Internal Server Error)",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newEnv(t)
 			m := e.mount(t, "k")
-			if tc.reply != nil {
-				serveControl(t, m.SocketPath(), tc.reply)
+			if tc.status != nil {
+				st := *tc.status
+				if st.Mountpoint == "" {
+					st.Mountpoint = m.Mountpoint
+				}
+				serveControl(t, m.SocketPath(), statusReply(st))
+			}
+			if tc.broken {
+				serveControl(t, m.SocketPath(), brokenReply)
 			}
 			if tc.mounted {
 				e.mounts.set(m.Mountpoint)
@@ -149,6 +173,12 @@ var startRefusals = []refusal{
 
 		return "not a directory"
 	}},
+	{"mountpoint is a symlink", func(t *testing.T, e *testEnv) string {
+		t.Helper()
+		_, want := symlinkMountpoint(t, e)
+
+		return want
+	}},
 	{"password_command fails", func(t *testing.T, e *testEnv) string {
 		t.Helper()
 		s := e.share("k")
@@ -198,12 +228,19 @@ func TestMountBackgroundRefusals(t *testing.T) {
 }
 
 // TestMountBackground mounts a share with a real daemon, checks its
-// status, and unmounts it again, which stops the daemon.
+// status, and unmounts it again, which stops the daemon. mount runs with a
+// relative config path from the config's directory: the daemon must work
+// in / all the same, holding no directory busy.
 func TestMountBackground(t *testing.T) {
 	e := newEnv(t)
 	m := e.mount(t, "k")
 	reapDaemon(t, m)
+	t.Chdir(filepath.Dir(e.cfg))
+	t.Setenv(config.EnvConfig, filepath.Base(e.cfg))
 	st := mountInBackground(t, e, m)
+	if cwd := processCwd(t, st.PID); cwd != "/" {
+		t.Errorf("daemon working directory = %q, want /", cwd)
+	}
 
 	out, err := e.run(t, "mount")
 	if err != nil || out != "k is already mounted at "+m.Mountpoint+"\n" {
@@ -221,6 +258,33 @@ func TestMountBackground(t *testing.T) {
 	if log, err := os.ReadFile(m.LogPath()); err != nil || !strings.Contains(string(log), "Serving "+e.dav) {
 		t.Errorf("daemon log = %q, %v; want the serving line", log, err)
 	}
+}
+
+// processCwd returns the working directory of process pid.
+func processCwd(t *testing.T, pid int) string {
+	t.Helper()
+	if runtime.GOOS == "linux" {
+		cwd, err := os.Readlink("/proc/" + strconv.Itoa(pid) + "/cwd")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return cwd
+	}
+	// lsof is a fixed tool, and pid is a daemon this test started.
+	args := []string{"-a", "-d", "cwd", "-p", strconv.Itoa(pid), "-Fn"}
+	out, err := exec.CommandContext(t.Context(), "lsof", args...).Output() //nolint:gosec // G204: see above
+	if err != nil {
+		t.Fatalf("lsof: %v", err)
+	}
+	for line := range strings.SplitSeq(string(out), "\n") {
+		if name, ok := strings.CutPrefix(line, "n"); ok {
+			return name
+		}
+	}
+	t.Fatalf("lsof printed no working directory: %q", out)
+
+	return ""
 }
 
 // mountInBackground runs mount -v for m and checks that a daemon of its
@@ -251,6 +315,29 @@ func mountInBackground(t *testing.T, e *testEnv, m *config.Mount) *server.Status
 	return st
 }
 
+// TestDaemonCrashLog crashes a spawned daemon after its log was rotated
+// away, as rclone's rotation renames it, and expects the runtime's report
+// in the crash log, which rotation never touches. SIGQUIT makes the Go
+// runtime write the same report a fatal error does.
+func TestDaemonCrashLog(t *testing.T) {
+	e := newEnv(t)
+	m := e.mount(t, "k")
+	reapDaemon(t, m)
+	st := mountInBackground(t, e, m)
+	if err := os.Rename(m.LogPath(), m.LogPath()+".1"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := syscall.Kill(st.PID, syscall.SIGQUIT); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the crash report", func() bool {
+		data, err := os.ReadFile(m.CrashLogPath())
+
+		return err == nil && strings.Contains(string(data), "SIGQUIT: quit")
+	})
+}
+
 // checkStatusOutput runs status for the mounted share m, served by the
 // daemon that reported st.
 func checkStatusOutput(t *testing.T, e *testEnv, m *config.Mount, st *server.Status) {
@@ -263,7 +350,7 @@ func checkStatusOutput(t *testing.T, e *testEnv, m *config.Mount, st *server.Sta
 		"k: mounted at " + m.Mountpoint + "\n",
 		"  remote:  " + e.dav + "\n",
 		"  server:  pid " + strconv.Itoa(st.PID) + ", port " + strconv.Itoa(st.Port) + ", up ",
-		"  uploads: 0 in progress, 0 queued, 0 failed files\n",
+		"  uploads: 0 in progress, 0 queued, 0 failing (see log)\n",
 		"  log:     " + m.LogPath() + "\n",
 	} {
 		if !strings.Contains(out, want) {
@@ -359,6 +446,26 @@ func TestMountForeground(t *testing.T) {
 	}
 	if !logs.contains("press Ctrl-C to unmount") {
 		t.Errorf("log = %q, want the Ctrl-C hint", logs)
+	}
+}
+
+// TestMountForegroundSignalWhileMounting sends SIGINT while the mount
+// tool runs: once it has mounted, the signal must unmount the share and
+// stop the server, not end the process under the live mount.
+func TestMountForegroundSignalWhileMounting(t *testing.T) {
+	e := newEnv(t)
+	captureLogs(t)
+	m := e.mount(t, "k")
+	// Under default signal handling this ends the test binary.
+	e.mounts.onMount = func() { _ = syscall.Kill(os.Getpid(), syscall.SIGINT) }
+
+	if err := execute(t.Context(), "mount", "-f"); err != nil {
+		t.Fatalf("mount -f = %v, want nil", err)
+	}
+	_, unmounts := e.mounts.calls()
+	checkUnmounts(t, unmounts, m.Mountpoint, []bool{false})
+	if !notRunning(t.Context(), m) {
+		t.Error("the server still answers after mount -f returned")
 	}
 }
 

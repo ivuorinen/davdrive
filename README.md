@@ -40,7 +40,7 @@ shasum -a 256 --ignore-missing -c davdrive_<version>_checksums.txt
 ```
 
 The release also carries `LICENSE` and `THIRD_PARTY_NOTICES.txt`, the licences of the packages linked into the
-binary.
+macOS and Linux binaries and the NOTICE files of their modules.
 
 To build from source instead (Go 1.27):
 
@@ -83,11 +83,14 @@ vfs_write_back = "30s"   # wait longer before uploading: rapid saves become fewe
 ```
 
 The password comes from `$DAVDRIVE_PASSWORD` first, then `password_command`, then a prompt when run in a
-terminal. It reaches the background server through a pipe, never through arguments or the environment.
+terminal. It reaches the background server through a pipe, never through arguments or the environment. It must be
+one line: a `password_command` that prints more (a `pass` entry with extra lines, say) is refused, so print only
+the first line (`pass show kdrive | head -n 1`).
 
 `url` must use `https://`. `http://` is accepted only for a server on this machine (`localhost`, `127.0.0.1`,
 `::1`), because Basic auth over http sends the password in cleartext. `mountpoint` must be absolute or start with
-`~/`.
+`~/`, and must not be a symlink: the mount table records the symlink's target, so `davdrive` could not tell
+whether the share is mounted. Point `mountpoint` at the target instead.
 
 rclone's own environment variables apply to the server too: `RCLONE_WEBDAV_*` for the WebDAV backend, and for each
 VFS option `RCLONE_` plus its name in capitals (`RCLONE_VFS_WRITE_BACK`, `RCLONE_DIR_CACHE_TIME`,
@@ -97,8 +100,8 @@ can come from the environment. A leftover `RCLONE_READ_ONLY=true`, for example, 
 Bandwidth limits (`RCLONE_BWLIMIT`) do nothing: rclone starts its limiter in its own command, which `davdrive`
 does not run.
 
-Several `[mounts.<name>]` tables may be defined. Commands take the name as an argument, which can be left out when
-only one mount is configured.
+Several `[mounts.<name>]` tables may be defined, each with a mountpoint of its own, not inside another's. Commands
+take the name as an argument, which can be left out when only one mount is configured.
 
 ## Use
 
@@ -112,7 +115,7 @@ $ davdrive status
 test: mounted at /tmp/davdrive-test/mnt
   remote:  http://127.0.0.1:18080
   server:  pid 30065, port 59129, up 0s
-  uploads: 0 in progress, 1 queued, 0 failed files
+  uploads: 0 in progress, 1 queued, 0 failing (see log)
   cache:   0 B in 1 files, limit 2 GiB
   log:     /tmp/davdrive-test/state/davdrive/test.log
 
@@ -130,10 +133,19 @@ Unmounted test
 | `status [name...]`           | Shows mount state, server, upload queue and cache use for each share.         |
 | `completion bash\|zsh\|fish` | Prints a shell completion script.                                             |
 
-`-v` logs more; `-vv` logs debug output, including each NFS operation that fails.
+`-v` logs more; `-vv` logs debug output, including each NFS operation that fails and each NFS call refused because
+it does not come from the mounting user.
 
-Ctrl-C while `unmount` waits stops the waiting, not the uploads: the server finishes them in the background. If the
-server is killed with uploads pending, the changed files stay in the cache and upload on the next `mount`.
+`unmount` waits for every pending upload, however long it takes. An upload the server refuses (an account over
+its quota, a file name kDrive rejects) is retried with a growing delay, up to 5 min, and `status` counts it as
+failing; the log says why. Ctrl-C while `unmount` waits stops the waiting, not the uploads: the server keeps
+trying in the background, and running `unmount` again waits for it without signaling it. A second signal to the
+server quits at once. If the server is killed with uploads pending, the changed files stay in the cache and upload
+on the next `mount`, as long as the share's `url` and `user` are unchanged: the cache is kept per URL and user, so
+files pending for one remote never reach another.
+
+After changing a mounted share's `mountpoint`, run `unmount` and then `mount`: `mount` does not mount a running
+server at a second place, since the server would only ever unmount the first, and `status` reports the mismatch.
 
 ## How caching works
 
@@ -150,12 +162,13 @@ Full mode is needed for speed, not just writes. The NFS server opens and closes 
 
 Files (`$XDG_STATE_HOME` defaults to `~/.local/state`, `$XDG_CACHE_HOME` to `~/.cache`):
 
-| Path                                    | Contents                                      |
-|-----------------------------------------|-----------------------------------------------|
-| `$XDG_STATE_HOME/davdrive/<name>.sock`  | Control socket the CLI talks to the server on |
-| `$XDG_STATE_HOME/davdrive/<name>.lock`  | Held while a server runs; stops a second one  |
-| `$XDG_STATE_HOME/davdrive/<name>.log`   | Server log, rotated at 10 MiB, 3 kept         |
-| `$XDG_CACHE_HOME/davdrive/`             | rclone VFS cache                              |
+| Path                                         | Contents                                                     |
+|----------------------------------------------|--------------------------------------------------------------|
+| `$XDG_STATE_HOME/davdrive/<name>.sock`       | Control socket the CLI talks to the server on                |
+| `$XDG_STATE_HOME/davdrive/<name>.lock`       | Held while a server runs; stops a second one                 |
+| `$XDG_STATE_HOME/davdrive/<name>.log`        | Server log, rotated at 10 MiB, 3 kept                        |
+| `$XDG_STATE_HOME/davdrive/<name>.crash.log`  | The server's report when it crashes (panic, fatal error)     |
+| `$XDG_CACHE_HOME/davdrive/`                  | rclone VFS cache                                             |
 
 ## Limitations
 
@@ -175,6 +188,10 @@ Files (`$XDG_STATE_HOME` defaults to `~/.local/state`, `$XDG_CACHE_HOME` to `~/.
   carrying the mounting user's uid or root's, and on Linux only connections from reserved ports, which only root,
   and so only the kernel NFS client, can open. macOS lets any user bind those ports, so there a local program that
   speaks NFS itself and claims your uid gets in. On a Mac shared with untrusted accounts, unmount when not in use.
+- A share whose server died stays mounted until `unmount --force` clears it, and the kernel keeps reconnecting to
+  the dead server's port. Another local account can bind that port and receive the mount's reads and writes, so
+  clear the mount as soon as `status` reports no server. The share is always mounted `nosuid,nodev`, so such a
+  server cannot hand out setuid programs or device nodes.
 - Linux: mounting and unmounting need `sudo`. A server stopped by a signal (logout, `kill`) unmounts first; when
   that needs a `sudo` password it cannot ask for, the server keeps running and logs the command to run, rather than
   leave a hung mount behind. If the server dies, `unmount --force` clears the mount.

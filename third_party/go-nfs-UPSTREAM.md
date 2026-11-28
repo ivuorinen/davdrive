@@ -2,12 +2,12 @@
 
 `third_party/go-nfs` is [willscott/go-nfs](https://github.com/willscott/go-nfs) at commit
 `19d471546678bc0ab58ac2de14b043228a4d2468` (master, 2026-11-24, untagged: NFSv4 support is not in a release yet)
-with the four patches below applied; the patch files sit in that directory too. Tests, examples, CI files,
+with the eight patches below applied; the patch files sit in that directory too. Tests, examples, CI files,
 upstream's own docs and the unused `helpers/memfs` package are left out. `go.mod` at the repository root points
 there with a `replace` directive.
 
-Delete `third_party/go-nfs`, this file and the `replace` once upstream releases a version with all four fixes, then
-require that version.
+Delete `third_party/go-nfs`, this file and the `replace` once upstream releases a version with all eight fixes,
+then require that version.
 
 ## Updating to a newer upstream commit
 
@@ -19,17 +19,25 @@ rsync -a --delete --filter='P *.patch' \
   --exclude README.md --exclude CONTRIBUTING.md --exclude SECURITY.md --exclude helpers/memfs \
   <upstream>/ third_party/go-nfs/
 rm -rf third_party/go-nfs/helpers/memfs
-git apply --directory=third_party/go-nfs \
+git apply --directory=third_party/go-nfs --exclude='*_test.go' \
   third_party/go-nfs/hidden-system-attrs.patch third_party/go-nfs/rpc-auth.patch \
-  third_party/go-nfs/accept-retry.patch third_party/go-nfs/create-exists.patch
+  third_party/go-nfs/accept-retry.patch third_party/go-nfs/create-exists.patch \
+  third_party/go-nfs/rename-handles.patch third_party/go-nfs/rename-locks.patch \
+  third_party/go-nfs/setattr-stat-error.patch third_party/go-nfs/compound-limits.patch
+(cd third_party/go-nfs && go mod tidy)
 ```
 
 `--directory` is required: run inside `third_party/go-nfs`, `git apply` resolves the patch paths from the
-repository root and silently skips them. Run upstream's tests on `<upstream>` with the patches applied, in that
-order, before copying.
+repository root and silently skips them. The patches carry their tests, which `--exclude='*_test.go'` leaves out
+of the copy as the `rsync` leaves out upstream's. Run upstream's tests on `<upstream>` with the patches applied,
+in that order, before copying; there `git apply` without `--exclude` adds the patches' tests too.
 
-Each modified file carries a `(Changed for davdrive; see ../go-nfs-UPSTREAM.md.)` comment, as the Apache-2.0
-licence requires. Leave those lines out of upstream pull requests.
+`go mod tidy` drops the requirements of what the copy leaves out: `github.com/willscott/memphis`, which only
+`example/osview` imports, its five indirect modules, and the `go.sum` lines of test-only modules. So `go.mod` and
+`go.sum` differ from upstream's on purpose, and a rebuild recreates the difference; do not edit them by hand.
+
+Each modified file carries a `(Changed for davdrive; see ../go-nfs-UPSTREAM.md.)` comment (`../../` from
+`helpers/`), as the Apache-2.0 licence requires. Leave those lines out of upstream pull requests.
 
 ## `hidden-system-attrs.patch`: stop advertising `hidden` and `system`
 
@@ -58,7 +66,8 @@ Upstream pull request text:
 `Server.Authorize`, when set, sees the procedure number and the credential (flavor and opaque body) of every call
 that has a handler, before dispatch; a refusal is answered with `MSG_DENIED` / `AUTH_ERROR` (`AUTH_TOOWEAK`).
 davdrive uses it to accept only the mounting user's AUTH_SYS uid (and root), because the server listens on a TCP
-port every local account can reach.
+port every local account can reach. go-nfs logs each refusal at debug level as `Refused <call>: credential not
+authorized (flavor <n>)`; the hook knows why it refused and logs the reason itself.
 
 Denials exposed two encoding bugs in every `MSG_DENIED` reply, found with a raw RPC client:
 
@@ -122,3 +131,89 @@ Upstream pull request text:
 > stops excluding anyone (the macOS client looks the name up first). This checks the name with `Lstat` before
 > `MkdirAll`, as `nfs4OnOpen` does for `GUARDED4`. A raw COMPOUND of `PUTROOTFH` and `CREATE` sent twice used
 > to answer `NFS4_OK` both times; the second now answers `NFS4ERR_EXIST`. `go test ./...` passes.
+
+## `rename-handles.patch`: move filehandles on rename
+
+`CachingHandler` maps each filehandle to a path. `RENAME` (NFSv3 and NFSv4) invalidated the renamed entry's handle
+and left the handles below a renamed directory at the old path, while `GETATTR` advertises `FH4_PERSISTENT`. A
+file renamed while open went stale under the program writing it (log rotation), and a handle below a renamed
+directory answered `NOENT`, then named whatever was created at the old path next: writes through a descriptor
+opened on the old file landed in the new one. The patch adds an optional `HandleRenamer` interface, which
+`CachingHandler` implements: after a successful rename it re-points the handles of the entry and of everything
+below it at the new path, keeping their UUIDs, and drops those of the entry the rename replaced. A handler without
+it keeps today's invalidation.
+
+Upstream pull request text:
+
+> **rename: move path-keyed filehandles instead of discarding them**
+>
+> `CachingHandler` keys handles by path, and `RENAME` only invalidates the renamed entry's handle. An open file
+> that is renamed goes `NFS4ERR_STALE` (`GETATTR` promises `FH4_PERSISTENT`), and handles below a renamed
+> directory keep naming the old path: I/O through them answers `NOENT`, and once a file is created at the old path
+> they silently refer to it. Through `nfs4OnCompound`: OPEN `d/log`, RENAME `d` to `d.old`, create a new `d/log`,
+> WRITE through the first handle, and the data lands in the new `d/log`. This adds an optional
+> `HandleRenamer` interface, implemented by `CachingHandler`, that both `RENAME`s call after a successful rename to
+> move the handles of the entry and of everything below it, and to drop those of a replaced target. Handlers
+> without it keep the old behaviour. New tests cover the cache, NFSv3 through the client, and NFSv4 compounds;
+> `go test ./...` passes.
+
+## `rename-locks.patch`: move open and lock state on rename
+
+NFSv4 open and lock state, and the `ByteRangeLocker` table, are keyed by path, and `RENAME` left them at the old
+path. After a locked file was renamed a second owner was granted an exclusive lock on it, the holder's `LOCKU`
+of the new name answered `NFS4ERR_BAD_STATEID`, and a new file at the old name was locked by the old file's
+holder until its lease ran out. The patch adds `RenamePath(from, to)` to `ByteRangeLocker` (implemented by the
+in-memory locker) and a matching step in the state manager, both called from `RENAME`: state at the old path and
+below it moves to the new path; lock state of a replaced target is dropped, and its opens stay closable by
+stateid but no longer answer to the path.
+
+Upstream pull request text:
+
+> **nfs4: move open and lock state when a file is renamed**
+>
+> Lock stateids and the locker's ranges are keyed by path, and `RENAME` never updates them. With two clients:
+> A locks all of `f` and renames it to `g`; B is then granted an exclusive lock on `g`, A's `LOCKU` with `g` as
+> the current filehandle answers `NFS4ERR_BAD_STATEID`, and B's lock on a new `f` is `NFS4ERR_DENIED`. This adds
+> `ByteRangeLocker.RenamePath(from, to)`, implemented by `memoryLocker`, and `nfs4StateManager.renamePath`; both
+> `RENAME`s call them after a successful rename. They move the state of the entry and of everything below it,
+> and drop the locks of a replaced target. `RenamePath` is a new interface method, so out-of-tree lockers need
+> it. New tests cover the locker, the state manager and the compound above; `go test ./...` passes.
+
+## `setattr-stat-error.patch`: fail SETATTR when the file cannot be statted
+
+`SetFileAttributes.Apply`, behind NFSv3 and NFSv4 `SETATTR`, NFSv4 `OPEN`-create and the NFSv3 creates, returned
+nil when `Lstat` failed with anything but not-exist or permission, without changing anything. During a backend
+outage a truncate, `chmod` or `touch` answered success and did nothing; a client that truncates and rewrites a
+file cached the short size and later found the old tail behind the new bytes. The patch returns the error as
+`NFS3ERR_IO`, which NFSv4 answers as `NFS4ERR_IO`.
+
+Upstream pull request text:
+
+> **file: report a failed Lstat in SetFileAttributes.Apply**
+>
+> `Apply` returns nil when `Lstat` fails with an error other than `ErrNotExist` or `ErrPermission`, so `SETATTR`
+> reports success, echoes the requested mask as `attrsset`, and sets nothing. With a filesystem whose `Lstat`
+> fails with `EIO`, a `SETATTR` of size 0 on a 10-byte file answered `NFS4_OK` and left 10 bytes. This returns the
+> error as `NFSStatusIO`; the new test sees `NFS4ERR_IO` with an empty `attrsset`. `go test ./...` passes.
+
+## `compound-limits.patch`: bound COMPOUND operations, reply size and READ buffers
+
+`nfs4OnCompound` ran as many operations as the client listed and held every result in memory until the reply was
+written, and `READ` allocated the client's count (up to 16 MiB) whatever the file's size. One request of a few
+hundred bytes, eight `READ`s of 16 MiB, built a 128 MiB reply; a 16 MiB request fits about 500,000 of them,
+enough to kill the daemon. The patch refuses a COMPOUND of more than 64 operations before running any, answering
+the first one `NFS4ERR_RESOURCE` as knfsd does (it accepts 50 for NFSv4.0); answers `NFS4ERR_RESOURCE` to the
+operation whose result would take the results past 32 MiB, and stops there; and sizes a `READ` buffer to what the
+file holds past the offset.
+
+Upstream pull request text:
+
+> **nfs4: bound the operations and reply size of a COMPOUND**
+>
+> The operation count is client-supplied and every result is kept until the reply is written, while `READ`
+> allocates `Count` bytes (clamped to `MaxRead`) regardless of file size. A COMPOUND of `PUTROOTFH`, `LOOKUP`
+> and eight `READ`s with count `0xffffffff` builds a 128 MiB reply from a 288-byte request. This refuses more
+> than 64 operations with `NFS4ERR_RESOURCE` on the first result, as knfsd does; answers `NFS4ERR_RESOURCE` to
+> the operation that would take the results past `2*MaxRead` (RFC 7530 section 15.2); and sizes the `READ`
+> buffer from a `Stat` of the file. New tests cover each bound and the allocation of a `READ` of a small file;
+> `go test ./...` passes.

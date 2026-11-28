@@ -71,7 +71,14 @@ func onRename(ctx context.Context, w *response, userHandle Handler) error {
 	}
 	preDestData := ToFileAttribute(toDirInfo, toDirPath).AsCache()
 
-	oldHandle := userHandle.ToHandle(fs, append(fromPath, string(from.Filename)))
+	// A HandleRenamer moves the handles of the entry, and of everything
+	// below it, to the new path; otherwise the entry's own handle is
+	// invalidated. (Changed for davdrive; see ../go-nfs-UPSTREAM.md.)
+	renamer, moves := userHandle.(HandleRenamer)
+	var oldHandle []byte
+	if !moves {
+		oldHandle = userHandle.ToHandle(fs, append(fromPath, string(from.Filename)))
+	}
 
 	fromLoc := fs.Join(append(fromPath, string(from.Filename))...)
 	toLoc := fs.Join(append(toPath, string(to.Filename))...)
@@ -86,8 +93,16 @@ func onRename(ctx context.Context, w *response, userHandle Handler) error {
 		}
 		return &NFSStatusError{NFSStatusIO, err}
 	}
+	// NFSv4 open and lock state is kept by path; it moves with the files.
+	w.Server.nfs4State().renamePath(fromLoc, toLoc)
 
-	if err := userHandle.InvalidateHandle(fs, oldHandle); err != nil {
+	if moves {
+		fromName := append(append([]string(nil), fromPath...), string(from.Filename))
+		toName := append(append([]string(nil), toPath...), string(to.Filename))
+		if err := renamer.RenameHandles(fs, fromName, toName); err != nil {
+			return &NFSStatusError{NFSStatusServerFault, err}
+		}
+	} else if err := userHandle.InvalidateHandle(fs, oldHandle); err != nil {
 		return &NFSStatusError{NFSStatusServerFault, err}
 	}
 

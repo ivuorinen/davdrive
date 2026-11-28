@@ -3,8 +3,8 @@ package server
 import (
 	"encoding/binary"
 	"net"
-
-	"github.com/rclone/rclone/fs"
+	"sync"
+	"time"
 )
 
 const (
@@ -19,6 +19,9 @@ const (
 	// reservedPorts is the end of the port range only root may bind on
 	// Linux (net.ipv4.ip_unprivileged_port_start defaults to 1024).
 	reservedPorts = 1024
+	// refusalLogEvery is how often at most a refused connection is logged;
+	// see refusalLog.
+	refusalLogEvery = time.Minute
 )
 
 // ownerOnly returns the go-nfs Authorize hook that admits calls from the
@@ -37,17 +40,33 @@ const (
 // (reservedPortListener) stops unprivileged programs from connecting at
 // all; macOS lets any user bind 0.0.0.0 below 1024, so there this check is
 // the only barrier and a forged credential passes it.
-func ownerOnly(uid uint32) func(proc, flavor uint32, body []byte) bool {
+//
+// Each refusal goes to logf with the flavor and uid that were refused, the
+// only place they are known; go-nfs's own refusal line names neither
+// cause. The daemon passes a debug logger, which logs only at -vv.
+func ownerOnly(uid uint32, logf func(format string, args ...any)) func(proc, flavor uint32, body []byte) bool {
 	return func(proc, flavor uint32, body []byte) bool {
 		if proc == rpcProcNull {
 			return true
 		}
 		if flavor != authSys {
+			logf("Refused NFS call: credential flavor %d is not AUTH_SYS", flavor)
+
 			return false
 		}
 		caller, ok := authSysUID(body)
+		switch {
+		case !ok:
+			logf("Refused NFS call: malformed AUTH_SYS credential")
 
-		return ok && (caller == uid || caller == 0)
+			return false
+		case caller != uid && caller != 0:
+			logf("Refused NFS call from uid %d: only uid %d and root are admitted", caller, uid)
+
+			return false
+		}
+
+		return true
 	}
 }
 
@@ -77,6 +96,7 @@ func authSysUID(body []byte) (uint32, bool) {
 // user may bind 0.0.0.0 below 1024.
 type reservedPortListener struct {
 	net.Listener
+	refused *refusalLog
 }
 
 // Accept returns the next connection from a reserved port, closing the
@@ -90,11 +110,45 @@ func (l reservedPortListener) Accept() (net.Conn, error) {
 		if a, ok := c.RemoteAddr().(*net.TCPAddr); ok && a.Port < reservedPorts {
 			return c, nil
 		}
-		fs.Errorf(
-			nil,
-			"Refused NFS connection from %v: source port is not reserved, so it is not a kernel NFS client",
-			c.RemoteAddr(),
-		)
+		l.refused.add(c.RemoteAddr())
 		_ = c.Close()
 	}
+}
+
+// refusalLog logs refused connections at most once per interval, with a
+// count of those refused since the last line. Any local account can open
+// connections to the NFS port as fast as it likes; one log line per
+// refusal would let it rotate the daemon's whole log history away within
+// minutes, failed uploads included.
+type refusalLog struct {
+	every time.Duration
+	logf  func(format string, args ...any)
+
+	mu     sync.Mutex
+	last   time.Time // when the last line was logged
+	missed int       // refusals since then that were not logged
+}
+
+// add records a connection from addr that was refused.
+func (r *refusalLog) add(addr net.Addr) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now()
+	if !r.last.IsZero() && now.Sub(r.last) < r.every {
+		r.missed++
+
+		return
+	}
+	const msg = "Refused NFS connection from %v: source port is not reserved, so it is not a kernel NFS client"
+	if r.missed > 0 {
+		r.logf(
+			msg+" (%d more refused since the last report, %v ago)",
+			addr,
+			r.missed,
+			now.Sub(r.last).Round(time.Second),
+		)
+	} else {
+		r.logf(msg, addr)
+	}
+	r.last, r.missed = now, 0
 }

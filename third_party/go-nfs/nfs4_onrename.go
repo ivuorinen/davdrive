@@ -46,10 +46,16 @@ func nfs4OnRename(c *nfs4Compound, args io.Reader, res io.Writer) nfs4Status {
 		return status
 	}
 
-	// The client may still hold the file's handle, which names it by its
-	// old path; invalidated, it answers NFS4ERR_STALE and the client looks
-	// the new name up, as NFSv3 RENAME does.
-	oldHandle := c.handler.ToHandle(source.fs, source.child(req.OldName))
+	// A client may hold handles for the entry and, for a directory, for
+	// everything below it. A HandleRenamer moves them to the new path, so
+	// they keep naming the moved files; otherwise the entry's own handle is
+	// invalidated and answers NFS4ERR_STALE, sending the client to look the
+	// new name up. (Changed for davdrive; see ../go-nfs-UPSTREAM.md.)
+	renamer, moves := c.handler.(HandleRenamer)
+	var oldHandle []byte
+	if !moves {
+		oldHandle = c.handler.ToHandle(source.fs, source.child(req.OldName))
+	}
 	sourceBefore := source.changeID()
 	targetBefore := target.changeID()
 	oldPath := nfs4Join(source.fs, source.child(req.OldName))
@@ -57,7 +63,13 @@ func nfs4OnRename(c *nfs4Compound, args io.Reader, res io.Writer) nfs4Status {
 	if err := source.fs.Rename(oldPath, newPath); err != nil {
 		return nfs4StatusFromErr(err)
 	}
-	if err := c.handler.InvalidateHandle(source.fs, oldHandle); err != nil {
+	// Open and lock state is kept by path; it moves with the files.
+	c.w.Server.nfs4State().renamePath(oldPath, newPath)
+	if moves {
+		if err := renamer.RenameHandles(source.fs, source.child(req.OldName), target.child(req.NewName)); err != nil {
+			return nfs4ErrServerFault
+		}
+	} else if err := c.handler.InvalidateHandle(source.fs, oldHandle); err != nil {
 		return nfs4ErrServerFault
 	}
 	return nfs4Encode(res, nfs4RenameRes{

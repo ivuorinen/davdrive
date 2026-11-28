@@ -8,6 +8,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -98,6 +101,8 @@ func resume(m *config.Mount, s mountState) (handled bool, err error) {
 		return true, notAnsweringError(m, s.queryErr)
 	case st != nil && st.Stopping:
 		return true, fmt.Errorf("%s is stopping; wait for it to finish (davdrive status %s)", m.Name, m.Name)
+	case st != nil && st.Mountpoint != m.Mountpoint:
+		return true, movedError(m, st)
 	case st != nil && s.mounted:
 		fmt.Printf("%s is already mounted at %s\n", m.Name, m.Mountpoint)
 
@@ -111,6 +116,15 @@ func resume(m *config.Mount, s mountState) (handled bool, err error) {
 	}
 
 	return false, nil
+}
+
+// movedError refuses to reuse a server started for another mountpoint,
+// after the config's mountpoint was edited: a second mount would be one
+// the server never unmounts, left hard-mounted with no server once it
+// stops. Unmounting stops that server, which unmounts its own mountpoint.
+func movedError(m *config.Mount, st *server.Status) error {
+	return fmt.Errorf("the server for %s serves %s, not %s; unmount it first: davdrive unmount %s",
+		m.Name, st.Mountpoint, m.Mountpoint, m.Name)
 }
 
 func attach(m *config.Mount, port int) error {
@@ -146,8 +160,10 @@ func (a *app) spawnDaemon(m *config.Mount, password string) (*os.Process, int, e
 	if err := os.MkdirAll(config.StateDir(), 0o700); err != nil {
 		return nil, 0, err
 	}
-	// The daemon's stderr (a panic, say) goes to the log file too, for its
-	// whole run: rclone's rotated log does not redirect stderr.
+	// The daemon's stderr goes to the log file too, for errors written
+	// before it sets up logging. Once rclone's rotation renames the file,
+	// stderr follows the renamed file; setCrashOutput gives crash reports
+	// a file of their own for that reason.
 	logFile, err := os.OpenFile(m.LogPath(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return nil, 0, err
@@ -159,12 +175,21 @@ func (a *app) spawnDaemon(m *config.Mount, password string) (*os.Process, int, e
 	}
 	defer func() { _ = readyR.Close() }()
 
-	args := []string{"daemon", "--config", a.configPath, m.Name}
+	// The daemon runs in /: left in the directory mount ran in, it would
+	// keep that volume, or another share, busy, so it could not be
+	// unmounted or ejected while the daemon runs. A relative --config or
+	// $DAVDRIVE_CONFIG is made absolute for that.
+	cfgPath, err := filepath.Abs(a.configPath)
+	if err != nil {
+		return nil, 0, err
+	}
+	args := []string{"daemon", "--config", cfgPath, m.Name}
 	if a.verbose > 0 {
 		args = append(args, "-"+strings.Repeat("v", a.verbose))
 	}
 	// Re-executes this same binary with fixed arguments; nothing reaches a shell.
 	cmd := exec.Command(exe, args...) //nolint:gosec // G204: exe is os.Executable(), not input
+	cmd.Dir = "/"
 	cmd.Stdin = strings.NewReader(password + "\n")
 	// The password travels on stdin only; the long-lived daemon does not
 	// keep it in its environment.
@@ -240,9 +265,13 @@ func (a *app) runDaemon(ctx context.Context, args []string, ready io.WriteCloser
 
 		return err
 	}
+	// Captured before the ready report lets mount mount the share: mount
+	// signals the daemon when that fails, and from then on a signal must
+	// unmount first.
+	sig := captureStop()
 	report("ok %d", srv.Port())
 	fs.Logf(nil, "Serving %s for %s on 127.0.0.1:%d", m.URL, m.Mountpoint, srv.Port())
-	serveUntilStopped(ctx, srv, m, false)
+	serveUntilStopped(ctx, srv, sig, m, false)
 	fs.Logf(nil, "Stopped")
 
 	return nil
@@ -254,6 +283,9 @@ func (a *app) startDaemon(ctx context.Context, args []string) (*server.Server, *
 		return nil, nil, err
 	}
 	setupLogging(ctx, m.LogPath(), a.verbose)
+	if err := setCrashOutput(m); err != nil {
+		return nil, nil, err
+	}
 	var password string
 	if m.User != "" {
 		line, err := bufio.NewReader(os.Stdin).ReadString('\n')
@@ -265,6 +297,26 @@ func (a *app) startDaemon(ctx context.Context, args []string) (*server.Server, *
 	srv, err := server.Start(ctx, m, password)
 
 	return srv, m, err
+}
+
+// setCrashOutput has the runtime write its report of a fatal error (a
+// panic, a Go fatal error) to m's crash log as well as to stderr. The
+// daemon's stderr is the log file mount opened, which rclone's log
+// rotation renames and later deletes, so after the first rotation a crash
+// report sent there lands in a rotated or unlinked file instead of the log
+// the user reads.
+func setCrashOutput(m *config.Mount) error {
+	if err := os.MkdirAll(config.StateDir(), 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(m.CrashLogPath(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+
+	// SetCrashOutput keeps a duplicate of f's descriptor.
+	return debug.SetCrashOutput(f, debug.CrashOptions{})
 }
 
 func (a *app) mountForeground(ctx context.Context, m *config.Mount) error {
@@ -297,13 +349,15 @@ func (a *app) mountForeground(ctx context.Context, m *config.Mount) error {
 	if err != nil {
 		return err
 	}
+	sig := captureStop()
 	if err := mountNFS(srv.Port(), m.Mountpoint, m.MountOptions); err != nil {
+		signal.Stop(sig)
 		srv.Stop(ctx)
 
 		return err
 	}
 	fs.Logf(nil, "Mounted %s at %s; press Ctrl-C to unmount", m.Name, m.Mountpoint)
-	serveUntilStopped(ctx, srv, m, true)
+	serveUntilStopped(ctx, srv, sig, m, true)
 
 	return nil
 }

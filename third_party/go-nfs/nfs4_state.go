@@ -367,12 +367,68 @@ func (sm *nfs4StateManager) dropClientLocked(clientID uint64) {
 
 func (sm *nfs4StateManager) dropStateLocked(st *nfs4State) {
 	delete(sm.states, st.id.Other)
+	sm.unindexLocked(st)
+}
+
+// indexLocked records st as its owner's state for its path. (Changed for
+// davdrive; see ../go-nfs-UPSTREAM.md.)
+func (sm *nfs4StateManager) indexLocked(st *nfs4State) {
 	key := nfs4OwnerKey{st.kind, st.owner}
-	if files, ok := sm.byOwner[key]; ok {
+	if sm.byOwner[key] == nil {
+		sm.byOwner[key] = make(map[string]*nfs4State)
+	}
+	sm.byOwner[key][st.path] = st
+}
+
+// unindexLocked removes st from its owner's states by path, if it is the
+// one recorded there.
+func (sm *nfs4StateManager) unindexLocked(st *nfs4State) {
+	key := nfs4OwnerKey{st.kind, st.owner}
+	if files, ok := sm.byOwner[key]; ok && files[st.path] == st {
 		delete(files, st.path)
 		if len(files) == 0 {
 			delete(sm.byOwner, key)
 		}
+	}
+}
+
+// renamePath moves the state of from, and of every path below it, to the
+// matching path under to after RENAME moved the files there, and moves
+// their locks in the locker: a lock stateid presented with the moved
+// file's handle is found again, its owner can unlock, and its ranges
+// conflict on the new name and no longer on the old one. State left at to
+// and below it belonged to the entry the rename replaced: its lock states
+// are dropped along with their ranges, and its opens are detached from the
+// path, so CLOSE by stateid still works while no OPEN or LOCK of the moved
+// file finds them.
+func (sm *nfs4StateManager) renamePath(from, to string) {
+	if from == to {
+		return
+	}
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+
+	var moved []*nfs4State
+	for _, st := range sm.states {
+		switch {
+		case pathWithin(st.path, from):
+			sm.unindexLocked(st)
+			st.path = to + st.path[len(from):]
+			moved = append(moved, st)
+		case pathWithin(st.path, to) && st.kind == nfs4LockState:
+			sm.dropStateLocked(st)
+		case pathWithin(st.path, to):
+			sm.unindexLocked(st)
+			st.path = ""
+		}
+	}
+	// Indexed after the scan, so a moved state never collides with one at
+	// to that the scan has yet to remove.
+	for _, st := range moved {
+		sm.indexLocked(st)
+	}
+	if sm.locker != nil {
+		sm.locker.RenamePath(from, to)
 	}
 }
 
@@ -388,10 +444,7 @@ func (sm *nfs4StateManager) ownerStateLocked(kind nfs4StateKind, owner nfs4Owner
 	binary.BigEndian.PutUint32(st.id.Other[0:4], sm.boot)
 	binary.BigEndian.PutUint64(st.id.Other[4:12], sm.counter)
 	sm.states[st.id.Other] = st
-	if sm.byOwner[key] == nil {
-		sm.byOwner[key] = make(map[string]*nfs4State)
-	}
-	sm.byOwner[key][path] = st
+	sm.indexLocked(st)
 	return st
 }
 

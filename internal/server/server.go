@@ -5,12 +5,16 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"os"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -32,12 +36,17 @@ import (
 )
 
 const (
-	// shutdownWait bounds how long Stop waits for pending uploads. Files
-	// still pending stay in the VFS cache and upload on the next mount.
-	shutdownWait = 10 * time.Minute
 	// handleLimit is how many NFS file handles are remembered; rclone's
 	// default for serve nfs.
 	handleLimit = 1_000_000
+	// verifierLimit is how many READDIR listings are kept for cookie
+	// continuations. Each one is a full copy of a directory's entries,
+	// and every listing of a changed directory adds one, so a limit as
+	// large as handleLimit lets a folder filled one file at a time pin
+	// quadratic memory. Only listings being paged through right now are
+	// needed; an evicted one costs the client NFS4ERR_BAD_COOKIE and a
+	// fresh listing from the start.
+	verifierLimit = 1024
 )
 
 // Server is a running daemon.
@@ -54,10 +63,22 @@ type Server struct {
 	cancel    context.CancelFunc
 	lock      *os.File   // held for the server's lifetime; see lockMount
 	done      chan error // see Done
+
+	// The last disk cache figures and the Stats call refreshing them, if
+	// one runs; see cacheUse.
+	statsMu   sync.Mutex
+	stats     cacheStats
+	statsDone chan struct{}
 }
 
 // Start connects to the remote and starts serving it. ctx bounds the
 // start-up only; the server runs until Stop.
+//
+// The control socket is claimed only once start-up has finished: a socket
+// that accepts connections nobody answers yet makes status and mount
+// report a starting server as hung. Until then a query finds no socket
+// and reports the share not running, and the lock taken first still
+// refuses a second server.
 func Start(ctx context.Context, m *config.Mount, password string) (*Server, error) {
 	if err := os.MkdirAll(config.StateDir(), 0o700); err != nil {
 		return nil, err
@@ -66,15 +87,19 @@ func Start(ctx context.Context, m *config.Mount, password string) (*Server, erro
 	if err != nil {
 		return nil, err
 	}
-	controlLn, err := listenControl(m.SocketPath())
+	s, err := start(ctx, m, password)
 	if err != nil {
 		_ = lock.Close()
 
 		return nil, err
 	}
-	s, err := start(ctx, m, password)
+	controlLn, err := listenControl(m.SocketPath())
 	if err != nil {
-		_ = controlLn.Close() // unlinks the socket file
+		// Nothing is mounted or written yet: no uploads to wait for.
+		_ = s.nfs.Close()
+		_ = s.nfsLn.Close()
+		s.vfs.Shutdown()
+		s.cancel()
 		_ = lock.Close()
 
 		return nil, err
@@ -179,7 +204,7 @@ func newRemote(ctx context.Context, m *config.Mount, password string) (fs.Fs, er
 		conf["user"] = m.User
 		conf["pass"] = obscure.MustObscure(password)
 	}
-	f, err := ri.NewFs(ctx, m.Name, "", fs.ConfigMap(ri.Prefix, ri.Options, "", conf))
+	f, err := ri.NewFs(ctx, remoteName(m), "", fs.ConfigMap(ri.Prefix, ri.Options, "", conf))
 	if err != nil {
 		return nil, fmt.Errorf("connecting to %s: %w", m.URL, err)
 	}
@@ -192,10 +217,30 @@ func newRemote(ctx context.Context, m *config.Mount, password string) (fs.Fs, er
 	return f, nil
 }
 
+// remoteName names the backend after the share and what it connects to:
+// the share name plus a short hash of its URL and user. rclone's VFS cache
+// keeps each remote's files in a directory named after the backend, and
+// on start-up uploads every file left pending there to the current
+// remote. Named after the share alone, files left pending for one URL or
+// account would go to another after the share's url or user changed;
+// this way the new remote gets a fresh cache directory and the old one
+// keeps its files.
+func remoteName(m *config.Mount) string {
+	sum := sha256.Sum256([]byte(m.URL + "\x00" + m.User))
+
+	return m.Name + "-" + hex.EncodeToString(sum[:6])
+}
+
 // Stop shuts the server down in the order that keeps data safe: NFS stops,
 // pending uploads finish, and the control socket closes last so that
 // status can report the uploads meanwhile. The caller unmounts first; the
 // server must not stop under a live mount, which would then hang.
+//
+// Stop waits for every pending upload however long it takes, as unmount
+// promises; an upload that keeps failing keeps it waiting, and status
+// reports it as failing. The ways out are outside: Ctrl-C on unmount
+// stops only the waiting, and a second signal to the daemon quits at
+// once, leaving the files in the cache for the next mount.
 func (s *Server) Stop(ctx context.Context) {
 	s.stopping.Store(true)
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -209,7 +254,7 @@ func (s *Server) Stop(ctx context.Context) {
 	// path, by then a successor's. Closing both here settles it.
 	_ = s.nfsLn.Close()
 	cancel()
-	s.vfs.WaitForWriters(shutdownWait)
+	s.vfs.WaitForWriters(math.MaxInt64)
 	s.vfs.Shutdown()
 	s.cancel()
 	_ = s.control.Close()
@@ -250,12 +295,19 @@ func (s *Server) serveNFS() error {
 	// connections still run concurrently; fsys serializes open handles per
 	// file, which keeps the VFS cache from losing writes either way.
 	s.nfs = &nfs.Server{
-		Handler:            helpers.NewCachingHandler(h, handleLimit),
+		Handler:            helpers.NewCachingHandlerWithVerifierLimit(h, handleLimit, verifierLimit),
 		EnabledNFSVersions: []uint32{4},
-		Authorize:          ownerOnly(uint32(os.Getuid())), //nolint:gosec // G115: uids are 32-bit on darwin and linux
+		//nolint:gosec // G115: uids are 32-bit on darwin and linux
+		Authorize: ownerOnly(uint32(os.Getuid()), func(format string, args ...any) { fs.Debugf(nil, format, args...) }),
 	}
 	if runtime.GOOS == "linux" {
-		ln = reservedPortListener{ln}
+		ln = reservedPortListener{
+			Listener: ln,
+			refused: &refusalLog{
+				every: refusalLogEvery,
+				logf:  func(format string, args ...any) { fs.Errorf(nil, format, args...) },
+			},
+		}
 	}
 	s.nfsLn = ln
 	go func() {

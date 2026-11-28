@@ -21,7 +21,8 @@ func TestMountToolErrors(t *testing.T) {
 		{
 			"mount",
 			Mount(2049, missingMountpoint, []string{"soft", "timeo=10"}),
-			"/sbin/mount_nfs -o vers=4,port=2049,soft,timeo=10 127.0.0.1:/ " + missingMountpoint + ": mount_nfs: ",
+			"/sbin/mount_nfs -o vers=4,nosuid,nodev,port=2049,soft,timeo=10 127.0.0.1:/ " + missingMountpoint +
+				": mount_nfs: ",
 		},
 		{"unmount", Unmount(missingMountpoint, false, true), "/sbin/umount " + missingMountpoint + ": umount: "},
 		{

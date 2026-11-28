@@ -7,8 +7,10 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime/debug"
 	"syscall"
 
@@ -116,11 +118,17 @@ type mountState struct {
 }
 
 // state reports whether m's mountpoint is mounted and what its server, if
-// any, says. Only a failure to read the mount table is an error.
+// any, says. Only a failure to read the mount table, or a mountpoint that
+// is a symlink, is an error.
 func state(ctx context.Context, m *config.Mount) (mountState, error) {
 	mounted, err := isMounted(platform.Canonical(m.Mountpoint))
 	if err != nil {
 		return mountState{}, err
+	}
+	if !mounted {
+		if err := refuseSymlink(m.Mountpoint); err != nil {
+			return mountState{}, err
+		}
 	}
 	st, err := server.Query(ctx, m.SocketPath())
 	if errors.Is(err, server.ErrNotRunning) {
@@ -128,6 +136,33 @@ func state(ctx context.Context, m *config.Mount) (mountState, error) {
 	}
 
 	return mountState{status: st, mounted: mounted, queryErr: err}, nil
+}
+
+// refuseSymlink fails when mountpoint is a symlink. The kernel records a
+// mount at the symlink's target, so the mount table would never show the
+// configured path as mounted: unmount would stop the server under the live
+// mount, and mount would stack a second mount on it. It runs only on a
+// path the mount table does not list: lstat on a mountpoint asks its
+// server, and blocks when that server is dead. Lstat and Readlink do not
+// follow the final component, so a dead mount at the target cannot block
+// them either. A mountpoint that cannot be examined passes: mount creates
+// it next, and reports why that fails.
+func refuseSymlink(mountpoint string) error {
+	fi, err := os.Lstat(mountpoint)
+	if err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		target, err := os.Readlink(mountpoint)
+		if err != nil {
+			return err
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(mountpoint), target)
+		}
+
+		return fmt.Errorf("mountpoint %s is a symlink; set mountpoint to its target, %s",
+			mountpoint, platform.Canonical(target))
+	}
+
+	return nil
 }
 
 // unmountIfMounted unmounts m before its server stops: once the server has
@@ -165,13 +200,22 @@ type runningServer interface {
 	Stop(ctx context.Context)
 }
 
-// waitForStop blocks until SIGINT or SIGTERM arrives or the server fails,
-// and returns the failure, nil for a signal. Default signal handling is
-// back in place when it returns, so a second signal quits at once.
-func waitForStop(srv runningServer) error {
+// captureStop starts catching SIGINT and SIGTERM on the returned channel.
+// It runs before the share can be mounted, and serveUntilStopped releases
+// it only once the share is unmounted: a signal with default handling in
+// between would end the process under a live mount, stranding a hard NFS
+// mount. Ctrl-C at a sudo prompt during the unmount reaches this process
+// too, since sudo shares its terminal.
+func captureStop() chan os.Signal {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
-	defer signal.Stop(sig)
+
+	return sig
+}
+
+// waitForStop blocks until a signal arrives on sig or the server fails,
+// and returns the failure, nil for a signal.
+func waitForStop(srv runningServer, sig <-chan os.Signal) error {
 	select {
 	case <-sig:
 		return nil
@@ -180,15 +224,20 @@ func waitForStop(srv runningServer) error {
 	}
 }
 
-// serveUntilStopped runs srv until a stop request can be honored safely.
+// serveUntilStopped runs srv until a stop request can be honored safely,
+// taking stop requests from sig, a captureStop channel, which it releases.
 // A signal while the share is still mounted (the unmount failed, for
 // instance because sudo needs a password the daemon cannot ask for) keeps
 // the server running: stopping it would strand a hard NFS mount that
-// blocks every process touching it until root intervenes. A failed server
-// stops either way, since it can no longer serve the mount.
-func serveUntilStopped(ctx context.Context, srv runningServer, m *config.Mount, interactive bool) {
+// blocks every process touching it until root intervenes. Signals that
+// arrived during the failed attempt are dropped, so a Ctrl-C that
+// canceled a sudo prompt does not bring up the prompt again at once. A
+// failed server stops either way, since it can no longer serve the mount.
+// Default signal handling is back in place while srv stops, so a signal
+// then quits at once.
+func serveUntilStopped(ctx context.Context, srv runningServer, sig chan os.Signal, m *config.Mount, interactive bool) {
 	for {
-		failure := waitForStop(srv)
+		failure := waitForStop(srv, sig)
 		if failure != nil {
 			fs.Errorf(nil, "Server failed: %v; unmounting and stopping", failure)
 		}
@@ -199,9 +248,14 @@ func serveUntilStopped(ctx context.Context, srv runningServer, m *config.Mount, 
 				m.Mountpoint,
 				m.Name,
 			)
+			select {
+			case <-sig:
+			default:
+			}
 
 			continue
 		}
+		signal.Stop(sig)
 		fs.Logf(nil, "Stopping; pending uploads finish first (signal again to quit now, they resume on the next mount)")
 		srv.Stop(ctx)
 

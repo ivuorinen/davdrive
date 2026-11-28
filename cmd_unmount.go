@@ -71,7 +71,7 @@ func unmount(ctx context.Context, m *config.Mount, force bool) error {
 	case s.queryErr != nil:
 		return notAnsweringAfterUnmount(m, s.queryErr)
 	case s.status != nil:
-		return stopServer(ctx, m, s.status.PID)
+		return stopServer(ctx, m, s.status)
 	}
 	fmt.Printf("Unmounted %s\n", m.Name)
 
@@ -84,14 +84,20 @@ func notAnsweringAfterUnmount(m *config.Mount, err error) error {
 }
 
 // stopServer signals the daemon and waits until its control socket goes
-// away, reporting the uploads it is still finishing.
-func stopServer(ctx context.Context, m *config.Mount, pid int) error {
-	// FindProcess always succeeds on Unix. Signal, unlike kill(2), refuses
-	// pid 0 and -1, which would reach this process group or every process
-	// of the user: pid comes from the control socket's reply.
-	proc, _ := os.FindProcess(pid)
-	if err := proc.Signal(os.Interrupt); err != nil {
-		return fmt.Errorf("stopping the server (pid %d): %w", pid, err)
+// away, reporting the uploads it is still finishing. A daemon already
+// stopping is only waited for: it has restored default signal handling to
+// let a second signal quit at once, so signaling it again would kill it in
+// the middle of its uploads.
+func stopServer(ctx context.Context, m *config.Mount, st *server.Status) error {
+	if !st.Stopping {
+		// FindProcess always succeeds on Unix. Signal, unlike kill(2),
+		// refuses pid 0 and -1, which would reach this process group or
+		// every process of the user: pid comes from the control socket's
+		// reply.
+		proc, _ := os.FindProcess(st.PID)
+		if err := proc.Signal(os.Interrupt); err != nil {
+			return fmt.Errorf("stopping the server (pid %d): %w", st.PID, err)
+		}
 	}
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()

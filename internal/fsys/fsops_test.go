@@ -285,6 +285,112 @@ func TestRenameDirLeavesOtherSidecars(t *testing.T) {
 	}
 }
 
+// TestRenameOntoExistingTarget renames onto names that exist and expects
+// what rename(2) does: a directory onto a non-empty directory or a file
+// fails and changes nothing, a file onto a directory fails, and a
+// directory may replace an empty one. rclone on its own merges the two
+// directories, overwriting files of the same name.
+func TestRenameOntoExistingTarget(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "a", "f"), "from a")
+	writeFile(t, filepath.Join(dir, "b", "f"), "from b")
+	writeFile(t, filepath.Join(dir, "b", "g"), "x")
+	writeFile(t, filepath.Join(dir, "plain"), "x")
+	f := newTestFS(t, dir)
+	must(t, f.MkdirAll("finder", 0o755))
+	createSidecar(t, f, "finder/.DS_Store", "")
+
+	wantStatus(t, f.Rename("a", "b"), nfs.NFSStatusNotEmpty)
+	wantStatus(t, f.Rename("a", "finder"), nfs.NFSStatusNotEmpty)
+	wantStatus(t, f.Rename("a", "plain"), nfs.NFSStatusNotDir)
+	wantStatus(t, f.Rename("plain", "a"), nfs.NFSStatusIsDir)
+	if got := readFS(t, f, "b/f"); got != "from b" {
+		t.Fatalf("b/f = %q after a refused rename, want %q", got, "from b")
+	}
+	if !remoteExists(t, dir, "a/f") || !remoteExists(t, dir, "b/g") || !remoteExists(t, dir, "plain") {
+		t.Fatal("a refused rename moved files")
+	}
+
+	must(t, f.MkdirAll("empty", 0o755))
+	must(t, f.Rename("a", "empty"))
+	if remoteExists(t, dir, "a") || readFS(t, f, "empty/f") != "from a" {
+		t.Fatal("a directory did not replace an empty one")
+	}
+}
+
+// TestSidecarsOfDeletedDirAreReleased deletes a directory behind the
+// mount's back after Finder left a .DS_Store in it, and expects its
+// in-memory sidecars to stop counting: the parent can be removed, and a
+// listing of the parent releases them too.
+func TestSidecarsOfDeletedDirAreReleased(t *testing.T) {
+	dir := t.TempDir()
+	for _, d := range []string{"p/d", "q/d/e"} {
+		must(t, os.MkdirAll(filepath.Join(dir, d), 0o750))
+	}
+	f := newTestFS(t, dir)
+	for _, name := range []string{"p/d/.DS_Store", "q/d/._x", "q/d/e/.DS_Store"} {
+		createSidecar(t, f, name, "finder")
+	}
+	must(t, os.RemoveAll(filepath.Join(dir, "p", "d")))
+	must(t, os.RemoveAll(filepath.Join(dir, "q", "d")))
+	f.vfs.FlushDirCache()
+
+	must(t, f.Remove("p"))
+	if remoteExists(t, dir, "p") {
+		t.Fatal("p is still on the remote")
+	}
+	entries, err := f.ReadDir("q")
+	must(t, err)
+	wantNames(t, entries)
+	if len(f.side.files) != 0 || f.side.size != 0 {
+		t.Fatalf("sidecar store holds %d files, %d bytes; want none", len(f.side.files), f.side.size)
+	}
+}
+
+// TestRenameDirFreesReplacedSidecars moves a directory's sidecars onto
+// names another directory's sidecars hold, and expects the replaced
+// ones' bytes to leave sidecarLimit's count.
+func TestRenameDirFreesReplacedSidecars(t *testing.T) {
+	s := newSidecars(0, 0)
+	for name, data := range map[string]string{"a/.DS_Store": "abcd", "b/.DS_Store": "12345678", "a/x/._y": "z"} {
+		h, err := s.open(name, os.O_RDWR|os.O_CREATE, 0o644)
+		must(t, err)
+		_, err = h.Write([]byte(data))
+		must(t, err)
+	}
+	s.renameDir("a", "b")
+	stored := 0
+	for _, sc := range s.files {
+		stored += len(sc.data)
+	}
+	if s.size != int64(stored) || stored != 5 {
+		t.Fatalf("store counts %d bytes and holds %d; want 5 and 5", s.size, stored)
+	}
+}
+
+// TestWriteToDetachedSidecar writes through handles opened before their
+// sidecar was removed or renamed over, as a WRITE on one NFS connection
+// racing a REMOVE or RENAME on another does, and expects the write
+// refused and nothing charged to the store for a sidecar it no longer
+// holds.
+func TestWriteToDetachedSidecar(t *testing.T) {
+	f := newTestFS(t, t.TempDir())
+	removed := createSidecar(t, f, "._x", "abc")
+	must(t, f.Remove("._x"))
+	_, err := removed.Write([]byte("more"))
+	wantIs(t, err, os.ErrNotExist)
+	wantIs(t, removed.Truncate(100), os.ErrNotExist)
+
+	replaced := createSidecar(t, f, "._y", "abc")
+	createSidecar(t, f, "._z", "12")
+	must(t, f.Rename("._z", "._y"))
+	_, err = replaced.Write([]byte("more"))
+	wantIs(t, err, os.ErrNotExist)
+	if f.side.size != 2 {
+		t.Fatalf("sidecar store counts %d bytes, want 2", f.side.size)
+	}
+}
+
 func TestRemoveSidecar(t *testing.T) {
 	f := newTestFS(t, t.TempDir())
 	createSidecar(t, f, sideA, xattrs)

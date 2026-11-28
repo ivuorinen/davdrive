@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,6 +30,10 @@ const (
 	defaultMax  = int64(2 * fs.Gibi)
 	// optCacheMaxSize is rclone's name for the VFS cache size cap.
 	optCacheMaxSize = "vfs_cache_max_size"
+	// optWriteBack is rclone's name for the delay before an upload, and
+	// fastWriteBack a value for it that keeps tests quick.
+	optWriteBack  = "vfs_write_back"
+	fastWriteBack = "10ms"
 )
 
 // isolate points the config file and every XDG directory at temporary
@@ -49,6 +54,46 @@ type davOptions struct {
 	quotaUsed, quotaFree string
 	// holdPUT, when set, keeps every upload waiting until it is closed.
 	holdPUT chan struct{}
+	// failPUT, when set and true, answers every upload 507 Insufficient
+	// Storage, as kDrive does for an account over its quota.
+	failPUT *atomic.Bool
+	// holdList, when set, keeps the listings of one directory waiting.
+	holdList *heldListing
+}
+
+// heldListing keeps every PROPFIND of path waiting until release is
+// closed, and signals held each time one starts waiting.
+type heldListing struct {
+	path    string // as in the request URL, without a trailing slash
+	release chan struct{}
+	held    chan struct{}
+	done    func() // closes release, once
+}
+
+// newHeldListing holds the listings of path; the hold ends when the test
+// does, before the servers it started stop.
+func newHeldListing(t *testing.T, path string) *heldListing {
+	t.Helper()
+	h := &heldListing{path: path, release: make(chan struct{}), held: make(chan struct{}, 1)}
+	var once sync.Once
+	h.done = func() { once.Do(func() { close(h.release) }) }
+	t.Cleanup(h.done)
+
+	return h
+}
+
+// holds reports whether r is a listing h keeps waiting, and signals held
+// when it is.
+func (h *heldListing) holds(r *http.Request) bool {
+	if h == nil || r.Method != "PROPFIND" || strings.TrimSuffix(r.URL.Path, "/") != h.path {
+		return false
+	}
+	select {
+	case h.held <- struct{}{}:
+	default:
+	}
+
+	return true
 }
 
 type davServer struct {
@@ -68,12 +113,13 @@ func newDAV(t *testing.T, opt davOptions) *davServer {
 
 			return
 		}
-		if opt.holdPUT != nil && r.Method == http.MethodPut {
-			select {
-			case <-opt.holdPUT:
-			case <-r.Context().Done():
-				return
-			}
+		if !opt.wait(r) {
+			return
+		}
+		if opt.failPUT != nil && opt.failPUT.Load() && r.Method == http.MethodPut {
+			http.Error(w, "quota exceeded", http.StatusInsufficientStorage)
+
+			return
 		}
 		if opt.quotaUsed != "" && serveQuota(w, r, opt.quotaUsed, opt.quotaFree) {
 			return
@@ -83,6 +129,26 @@ func newDAV(t *testing.T, opt davOptions) *davServer {
 	t.Cleanup(srv.Close)
 
 	return &davServer{Server: srv, files: files}
+}
+
+// wait keeps r waiting while opt holds it, and reports whether to go on
+// serving it: false when the client gave up meanwhile.
+func (opt davOptions) wait(r *http.Request) bool {
+	var hold <-chan struct{}
+	switch {
+	case opt.holdList.holds(r):
+		hold = opt.holdList.release
+	case opt.holdPUT != nil && r.Method == http.MethodPut:
+		hold = opt.holdPUT
+	default:
+		return true
+	}
+	select {
+	case <-hold:
+		return true
+	case <-r.Context().Done():
+		return false
+	}
 }
 
 // authorized checks the request's basic auth when the server has a user.
@@ -362,10 +428,12 @@ func TestStartRefusesSecondServer(t *testing.T) {
 }
 
 // TestStartRefusesLiveSocket finds something answering on the control
-// socket and expects Start to leave it alone and release the lock.
+// socket once start-up is done and expects Start to leave it alone and
+// release the lock.
 func TestStartRefusesLiveSocket(t *testing.T) {
 	isolate(t)
-	m := newMount("live", "http://127.0.0.1:1/")
+	dav := newDAV(t, davOptions{})
+	m := newMount("live", dav.URL)
 	if err := os.MkdirAll(config.StateDir(), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -425,7 +493,7 @@ func TestStatusReportsUploads(t *testing.T) {
 	hold := make(chan struct{})
 	dav := newDAV(t, davOptions{holdPUT: hold})
 	m := newMount("uploads", dav.URL)
-	m.VFS = map[string]any{"vfs_write_back": "10ms", "vfs_cache_poll_interval": "20ms", optCacheMaxSize: "64M"}
+	m.VFS = map[string]any{optWriteBack: fastWriteBack, "vfs_cache_poll_interval": "20ms", optCacheMaxSize: "64M"}
 	s, _ := startServer(t, m, "")
 	var release sync.Once
 	t.Cleanup(func() { release.Do(func() { close(hold) }) }) // runs before the server stops
@@ -451,9 +519,9 @@ func TestStatusReportsUploads(t *testing.T) {
 		return st.UploadsInProgress == 0 && st.UploadsQueued == 0 && st.CacheBytes == int64(len(data))
 	})
 	st := query()
-	if st.CacheFiles != 1 || st.ErroredFiles != 0 || st.CacheMaxBytes != 64*int64(fs.Mebi) {
-		t.Errorf("status = files %d, errored %d, max %d; want 1, 0, 64Mi",
-			st.CacheFiles, st.ErroredFiles, st.CacheMaxBytes)
+	if st.CacheFiles != 1 || st.UploadsFailing != 0 || st.CacheMaxBytes != 64*int64(fs.Mebi) {
+		t.Errorf("status = files %d, failing %d, max %d; want 1, 0, 64Mi",
+			st.CacheFiles, st.UploadsFailing, st.CacheMaxBytes)
 	}
 	f, err := dav.files.OpenFile(t.Context(), "/hello.txt", os.O_RDONLY, 0)
 	if err != nil {
@@ -548,5 +616,103 @@ func TestNFSListenerFailureReportsDone(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("NFS listener failure was not reported on Done")
+	}
+}
+
+// TestStopWaitsForUploads stops a server while the remote holds an upload
+// and expects Stop to wait for it however long it takes, as unmount
+// promises, and the file to reach the remote.
+func TestStopWaitsForUploads(t *testing.T) {
+	isolate(t)
+	hold := make(chan struct{})
+	dav := newDAV(t, davOptions{holdPUT: hold})
+	m := newMount("stopwait", dav.URL)
+	m.VFS = map[string]any{optWriteBack: fastWriteBack}
+	s, stop := startServer(t, m, "")
+	var release sync.Once
+	t.Cleanup(func() { release.Do(func() { close(hold) }) }) // runs before the server stops
+	data := []byte("slow to upload")
+	if err := s.vfs.WriteFile("slow.txt", data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the upload to start", func() bool {
+		st, err := Query(t.Context(), m.SocketPath())
+
+		return err == nil && st.UploadsInProgress == 1
+	})
+
+	stopped := make(chan struct{})
+	go func() {
+		stop(context.WithoutCancel(t.Context()))
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+		t.Fatal("Stop returned while an upload was pending")
+	case <-time.After(time.Second):
+	}
+	release.Do(func() { close(hold) })
+	select {
+	case <-stopped:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Stop did not return after the upload finished")
+	}
+	f, err := dav.files.OpenFile(t.Context(), "/slow.txt", os.O_RDONLY, 0)
+	if err != nil {
+		t.Fatalf("file missing on the remote: %v", err)
+	}
+	defer func() { _ = f.Close() }()
+	if got, _ := io.ReadAll(f); !bytes.Equal(got, data) {
+		t.Errorf("remote content = %q, want %q", got, data)
+	}
+}
+
+// crash tears a server down the way a killed daemon leaves it: uploads
+// canceled, files still pending in the VFS cache.
+func crash(s *Server) {
+	_ = s.nfs.Close()
+	_ = s.nfsLn.Close()
+	s.vfs.Shutdown()
+	s.cancel()
+	_ = s.control.Close()
+	_ = s.controlLn.Close()
+	_ = s.lock.Close()
+}
+
+// TestPendingUploadsStayWithTheirRemote leaves an upload pending for one
+// remote, points the share at another, and expects the file not to be
+// uploaded there: it was written for the first remote, and stays in that
+// remote's cache directory.
+func TestPendingUploadsStayWithTheirRemote(t *testing.T) {
+	isolate(t)
+	hold := make(chan struct{})
+	first := newDAV(t, davOptions{holdPUT: hold})
+	t.Cleanup(func() { close(hold) }) // runs before the DAV server's cleanup waits for the held upload
+	m := newMount("moved", first.URL)
+	m.VFS = map[string]any{optWriteBack: fastWriteBack}
+	s, err := Start(t.Context(), m, "")
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := s.vfs.WriteFile("report.txt", []byte("for the first remote"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the upload to start", func() bool {
+		st, err := Query(t.Context(), m.SocketPath())
+
+		return err == nil && st.UploadsInProgress == 1
+	})
+	crash(s)
+
+	second := newDAV(t, davOptions{})
+	moved := newMount("moved", second.URL)
+	moved.VFS = m.VFS
+	startServer(t, moved, "")
+	time.Sleep(time.Second) // several write-back intervals
+	if _, err := second.files.Stat(t.Context(), "/report.txt"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a file pending for the first remote reached the second: stat err = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(config.CacheDir(), "vfs", remoteName(m), "report.txt")); err != nil {
+		t.Errorf("the pending file left the first remote's cache: %v", err)
 	}
 }

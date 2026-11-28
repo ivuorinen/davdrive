@@ -154,11 +154,11 @@ func (f *FS) ReadDir(dir string) ([]os.FileInfo, error) {
 		}
 		out = append(out, e)
 	}
-	names := make(map[string]bool, len(out))
+	listed := make(map[string]bool, len(out))
 	for _, e := range out {
-		names[e.Name()] = true
+		listed[e.Name()] = e.IsDir()
 	}
-	if side := f.side.list(clean(dir), func(name string) bool { return names[name] }); len(side) > 0 {
+	if side := f.side.list(clean(dir), listed); len(side) > 0 {
 		out = append(out, side...)
 		slices.SortFunc(out, func(a, b os.FileInfo) int { return strings.Compare(a.Name(), b.Name()) })
 	}
@@ -181,6 +181,9 @@ func (f *FS) Rename(from, to string) error {
 	case fromSide || toSide:
 		return os.ErrPermission
 	}
+	if err := f.checkRenameTarget(from, to); err != nil {
+		return err
+	}
 	if err := f.vfs.Rename(from, to); err != nil {
 		return mapErr(err)
 	}
@@ -196,7 +199,10 @@ func (f *FS) Remove(name string) error {
 		return f.side.remove(key)
 	}
 	if f.side.hasChildren(key) {
-		return mapErr(vfs.ENOTEMPTY)
+		f.dropOrphanedSidecars(key)
+		if f.side.hasChildren(key) {
+			return mapErr(vfs.ENOTEMPTY)
+		}
 	}
 	err := f.vfs.Remove(name)
 	if errors.Is(err, vfs.ENOTEMPTY) && f.removeRemoteSidecars(name) {
@@ -317,6 +323,66 @@ func (f *FS) setSys(n vfs.Node) {
 		return
 	}
 	n.SetSys(&file.FileInfo{Nlink: 1, UID: f.uid, GID: f.gid, Fileid: n.Inode()})
+}
+
+// checkRenameTarget refuses the renames rename(2) refuses when to exists:
+// a directory onto a file or a non-empty directory, a file onto a
+// directory. rclone does not: a directory moved onto an existing one is
+// merged into it file by file, overwriting files of the same name.
+func (f *FS) checkRenameTarget(from, to string) error {
+	src, err := f.vfs.Stat(from)
+	if err != nil {
+		return mapErr(err)
+	}
+	dst, err := f.vfs.Stat(to)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return nil
+	case err != nil:
+		return mapErr(err)
+	case dst.Path() == src.Path():
+		return nil
+	case !src.IsDir() && dst.IsDir():
+		return &nfs.NFSStatusError{NFSStatus: nfs.NFSStatusIsDir, WrappedErr: os.ErrExist}
+	case src.IsDir() && !dst.IsDir():
+		return &nfs.NFSStatusError{NFSStatus: nfs.NFSStatusNotDir, WrappedErr: os.ErrExist}
+	case src.IsDir():
+		return f.checkEmptyDir(to)
+	}
+
+	return nil
+}
+
+// checkEmptyDir fails with NFS4ERR_NOTEMPTY unless dir holds no entries
+// other than the hidden sidecars an earlier client uploaded. In-memory
+// sidecars are entries the client sees, as in Remove.
+func (f *FS) checkEmptyDir(dir string) error {
+	if f.side.hasChildren(clean(dir)) {
+		return mapErr(vfs.ENOTEMPTY)
+	}
+	entries, err := f.vfs.ReadDir(dir)
+	if err != nil {
+		return mapErr(err)
+	}
+	for _, e := range entries {
+		if !IsSidecar(e.Name()) {
+			return mapErr(vfs.ENOTEMPTY)
+		}
+	}
+
+	return nil
+}
+
+// dropOrphanedSidecars drops the in-memory sidecars below dir whose own
+// directory is gone from the remote, deleted or renamed outside this
+// mount. ReadDir cannot prune them: listing a missing directory fails
+// before its sidecars are looked at.
+func (f *FS) dropOrphanedSidecars(dir string) {
+	for _, d := range f.side.dirsBelow(dir) {
+		if n, err := f.vfs.Stat(d); errors.Is(err, os.ErrNotExist) || (err == nil && !n.IsDir()) {
+			f.side.dropDir(d)
+		}
+	}
 }
 
 // checkDir fails unless dir is an existing directory on the remote.

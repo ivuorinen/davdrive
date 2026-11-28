@@ -19,19 +19,22 @@ func TestPrintStatus(t *testing.T) {
 		URL:               "https://dav.example/",
 		PID:               4242,
 		Port:              2049,
+		Mountpoint:        "/mnt/k",
 		Started:           time.Now().Add(-90 * time.Second),
 		UploadsInProgress: 1,
 		UploadsQueued:     2,
-		ErroredFiles:      3,
+		UploadsFailing:    3,
 		CacheFiles:        4,
 		CacheBytes:        5 << 20,
 		CacheMaxBytes:     2 << 30,
 	}
 	stopping := *st
 	stopping.Stopping = true
+	moved := *st
+	moved.Mountpoint = "/mnt/old"
 	details := "  remote:  https://dav.example/\n" +
 		"  server:  pid 4242, port 2049, up 1m30s\n" +
-		"  uploads: 1 in progress, 2 queued, 3 failed files\n" +
+		"  uploads: 1 in progress, 2 queued, 3 failing (see log)\n" +
 		"  cache:   5 MiB in 4 files, limit 2 GiB\n" +
 		"  log:     /state/davdrive/k.log\n"
 	errQuery := errors.New("status request: 500 Internal Server Error")
@@ -50,6 +53,9 @@ func TestPrintStatus(t *testing.T) {
 		{"mount without server", mountState{mounted: true},
 			"k: stale mount at /mnt/k, its server is not running\n  fix:     davdrive unmount --force k\n"},
 		{"stopping", mountState{status: &stopping}, "k: stopping, finishing uploads\n" + details},
+		{"server serves another mountpoint", mountState{status: &moved},
+			"k: its server serves /mnt/old, not /mnt/k\n" +
+				"  fix:     davdrive unmount k, then davdrive mount k\n" + details},
 		{"mounted", mountState{status: st, mounted: true}, "k: mounted at /mnt/k\n" + details},
 		{"server without mount", mountState{status: st},
 			"k: server running, but /mnt/k is not mounted\n  fix:     davdrive mount k\n" + details},
@@ -71,7 +77,9 @@ func TestStatusCommand(t *testing.T) {
 	e.writeConfig(t, e.share("k"), e.share("a"))
 	a, k := e.mount(t, "a"), e.mount(t, "k")
 	e.mounts.set(k.Mountpoint)
-	serveControl(t, a.SocketPath(), statusReply(server.Status{URL: e.dav, PID: 7, Port: 2049, Started: time.Now()}))
+	serveControl(t, a.SocketPath(), statusReply(server.Status{
+		URL: e.dav, PID: 7, Port: 2049, Mountpoint: a.Mountpoint, Started: time.Now(),
+	}))
 	aOut := "a: server running, but " + a.Mountpoint + " is not mounted\n"
 	kOut := "k: stale mount at " + k.Mountpoint + ", its server is not running\n" +
 		"  fix:     davdrive unmount --force k\n"

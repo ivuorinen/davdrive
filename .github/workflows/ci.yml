@@ -12,9 +12,11 @@ on:
 permissions: {}
 
 # Go and every tool come from mise.toml (Go through go.mod), so CI runs the same
-# versions and the same tasks as `mise run all` locally. mise itself is pinned:
-# an unpinned tool changes CI behaviour without a commit. Renovate bumps it via
-# the customManagers:githubActionsVersions preset, and the tools via mise.toml.
+# versions and the same tasks as `mise run all` locally. mise-action installs
+# them with --locked, checking each download against the sha256 in mise.lock.
+# mise itself is pinned: an unpinned tool changes CI behaviour without a commit.
+# Renovate bumps it via the customManagers:githubActionsVersions preset, and the
+# tools via mise.toml.
 env:
   # renovate: datasource=github-releases depName=jdx/mise
   MISE_VERSION: v2026.11.10
@@ -42,8 +44,47 @@ jobs:
       - name: Test with race detector
         run: mise run test-race
 
+      # A non-root runner cannot bind below port 1024, so the run above skips
+      # this test. As root it checks that the Linux listener accepts a reserved
+      # source port, the way the kernel NFS client connects. The test binary is
+      # built as the runner user, so no root-owned file lands in the Go caches,
+      # and a skip fails the step.
+      - name: Reserved-port test as root
+        run: |
+          go test -c -o "$RUNNER_TEMP/server.test" ./internal/server
+          sudo "$RUNNER_TEMP/server.test" -test.run '^TestReservedPortListenerAcceptsReservedPorts$' -test.v |
+            tee "$RUNNER_TEMP/server.out"
+          if grep -q -- '--- SKIP' "$RUNNER_TEMP/server.out"; then exit 1; fi
+
       - name: Build
         run: mise run build
+
+      # goreleaser check, the before hooks (go mod tidy, tools/notices.sh) and
+      # the four cross-builds, so a broken release path fails here and not
+      # after a tag is pushed.
+      - name: Release dry run (GoReleaser snapshot)
+        run: mise run snapshot
+
+  test-macos:
+    name: Test (macOS)
+    # internal/platform's darwin implementation and the wire-level access
+    # checks that only run on macOS are compiled and tested here.
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No job here performs authenticated git operations, so the checkout
+          # token does not need to stay in the git config afterwards.
+          persist-credentials: false
+
+      - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
+        with:
+          version: ${{ env.MISE_VERSION }}
+
+      - name: Test with race detector
+        run: mise run test-race
 
   govulncheck:
     name: Vulnerability scan

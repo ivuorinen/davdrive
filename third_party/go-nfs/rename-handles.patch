@@ -1,0 +1,542 @@
+--- a/handler.go
++++ b/handler.go
+@@ -33,6 +33,20 @@
+ 	HandleLimit() int
+ }
+ 
++// HandleRenamer is implemented by a Handler whose handles name files by
++// path. RENAME calls RenameHandles after a successful rename of from to to
++// on fs, so that a handle a client already holds keeps naming the moved
++// file instead of going stale (a renamed file) or following the old path to
++// whatever is created there next (a file below a renamed directory). It moves
++// the handles of from and of everything below it to the matching path under
++// to, and drops the handles of to and of everything below it, which named
++// the entry the rename replaced. A Handler without it gets the handle of
++// from invalidated instead. (Changed for davdrive; see
++// ../go-nfs-UPSTREAM.md.)
++type HandleRenamer interface {
++	RenameHandles(fs billy.Filesystem, from, to []string) error
++}
++
+ // UnixChange extends the billy `Change` interface with support for special files.
+ type UnixChange interface {
+ 	billy.Change
+--- a/helpers/cachinghandler.go
++++ b/helpers/cachinghandler.go
+@@ -4,7 +4,9 @@
+ 	"crypto/sha256"
+ 	"encoding/binary"
+ 	"io/fs"
++	"os"
+ 	"reflect"
++	"strings"
+ 	"sync"
+ 
+ 	"github.com/willscott/go-nfs"
+@@ -238,6 +240,114 @@
+ 	return nil
+ }
+ 
++// RenameHandles implements nfs.HandleRenamer. Each handle of from, or of a
++// path below it, keeps its UUID and is re-pointed at the same place under
++// to; each handle of to, or of a path below it, is dropped. Paths below are
++// looked for only when to is a directory after the rename, or cannot be
++// statted, because finding them walks every cached path; a file rename
++// costs two map lookups. (Changed for davdrive; see
++// ../../go-nfs-UPSTREAM.md.)
++func (c *CachingHandler) RenameHandles(f billy.Filesystem, from, to []string) error {
++	fromKey, toKey := f.Join(from...), f.Join(to...)
++	if fromKey == toKey {
++		return nil
++	}
++	info, err := f.Lstat(toKey)
++	subtree := err != nil || info.IsDir()
++
++	c.reverseHandlesMu.Lock()
++	defer c.reverseHandlesMu.Unlock()
++
++	moveKeys, dropKeys := []string{fromKey}, []string{toKey}
++	if subtree {
++		moveKeys, dropKeys = nil, nil
++		for key := range c.reverseHandles {
++			if pathWithin(key, fromKey) {
++				moveKeys = append(moveKeys, key)
++			} else if pathWithin(key, toKey) {
++				dropKeys = append(dropKeys, key)
++			}
++		}
++	}
++
++	for _, key := range dropKeys {
++		for _, id := range c.takeReverseLocked(f, key) {
++			c.activeHandles.Remove(id)
++		}
++	}
++	// Moves are collected before any is applied, so a handle is never
++	// moved twice by landing on a key that is still to be visited.
++	type move struct {
++		id uuid.UUID
++		e  entry
++	}
++	var moves []move
++	for _, key := range moveKeys {
++		for _, id := range c.takeReverseLocked(f, key) {
++			e, ok := c.activeHandles.Peek(id)
++			if !ok {
++				continue
++			}
++			if !hasPathPrefix(e.p, from) {
++				// The handle's path is spelled differently from the
++				// one renamed; stale is safe where a guess is not.
++				c.activeHandles.Remove(id)
++				continue
++			}
++			p := make([]string, 0, len(to)+len(e.p)-len(from))
++			p = append(append(p, to...), e.p[len(from):]...)
++			moves = append(moves, move{id, entry{e.f, p}})
++		}
++	}
++	for _, m := range moves {
++		c.activeHandles.Add(m.id, m.e)
++		key := f.Join(m.e.p...)
++		c.reverseHandles[key] = append(c.reverseHandles[key], m.id)
++	}
++	return nil
++}
++
++// takeReverseLocked removes from the reverse entry for key the handles that
++// belong to f, or are no longer cached, and returns those of f. Handles of
++// other filesystems that share the path stay where they are.
++func (c *CachingHandler) takeReverseLocked(f billy.Filesystem, key string) []uuid.UUID {
++	var taken, kept []uuid.UUID
++	for _, id := range c.reverseHandles[key] {
++		e, ok := c.activeHandles.Peek(id)
++		switch {
++		case !ok:
++		case reflect.DeepEqual(e.f, f):
++			taken = append(taken, id)
++		default:
++			kept = append(kept, id)
++		}
++	}
++	if len(kept) == 0 {
++		delete(c.reverseHandles, key)
++	} else {
++		c.reverseHandles[key] = kept
++	}
++	return taken
++}
++
++// pathWithin reports whether the joined path key is base or lies below it.
++func pathWithin(key, base string) bool {
++	return key == base || (len(key) > len(base) && strings.HasPrefix(key, base) && os.IsPathSeparator(key[len(base)]))
++}
++
++// hasPathPrefix reports whether p starts with the elements of prefix.
++func hasPathPrefix(p, prefix []string) bool {
++	if len(p) < len(prefix) {
++		return false
++	}
++	for i := range prefix {
++		if p[i] != prefix[i] {
++			return false
++		}
++	}
++	return true
++}
++
+ // HandleLimit exports how many file handles can be safely stored by this cache.
+ func (c *CachingHandler) HandleLimit() int {
+ 	return c.cacheLimit
+--- a/helpers/cachinghandler_test.go
++++ b/helpers/cachinghandler_test.go
+@@ -1,10 +1,14 @@
+ package helpers
+ 
+ import (
++	"bytes"
+ 	"fmt"
++	"reflect"
+ 	"sync"
+ 	"testing"
+ 
++	"github.com/go-git/go-billy/v5"
++	"github.com/go-git/go-billy/v5/util"
+ 	"github.com/willscott/go-nfs/helpers/memfs"
+ )
+ 
+@@ -181,3 +185,90 @@
+ 		t.Fatalf("the reverse map holds %d paths for a cache of %d handles", paths, limit)
+ 	}
+ }
++
++// renameTestFile creates name in fs holding content.
++func renameTestFile(t *testing.T, fs billy.Filesystem, name, content string) {
++	t.Helper()
++	if err := util.WriteFile(fs, name, []byte(content), 0o644); err != nil {
++		t.Fatal(err)
++	}
++}
++
++// renameTestPath resolves handle and fails the test unless it names want.
++func renameTestPath(t *testing.T, h *CachingHandler, handle []byte, want ...string) {
++	t.Helper()
++	_, got, err := h.FromHandle(handle)
++	if err != nil {
++		t.Fatalf("FromHandle: %v, want path %v", err, want)
++	}
++	if !reflect.DeepEqual(got, want) {
++		t.Fatalf("handle names %v, want %v", got, want)
++	}
++}
++
++// A handle names its file by path. A rename used to leave the handle at
++// the old path, so a renamed file's handle went stale and the handle of a
++// file below a renamed directory followed the old path to whatever was
++// created there next. RenameHandles moves both, and drops the handle of the
++// entry a rename replaces.
++func TestCachingHandlerRenameHandles(t *testing.T) {
++	fs := memfs.New()
++	other := memfs.New()
++	renameTestFile(t, fs, "a", "a")
++	renameTestFile(t, fs, "d/x", "x")
++	renameTestFile(t, fs, "c", "c")
++	renameTestFile(t, other, "d/x", "other")
++	h := NewCachingHandler(NewNullAuthHandler(fs), 1024).(*CachingHandler)
++
++	file := h.ToHandle(fs, []string{"a"})
++	dir := h.ToHandle(fs, []string{"d"})
++	below := h.ToHandle(fs, []string{"d", "x"})
++	replaced := h.ToHandle(fs, []string{"c"})
++	otherBelow := h.ToHandle(other, []string{"d", "x"})
++
++	// A file rename.
++	if err := fs.Rename("a", "b"); err != nil {
++		t.Fatal(err)
++	}
++	if err := h.RenameHandles(fs, []string{"a"}, []string{"b"}); err != nil {
++		t.Fatal(err)
++	}
++	renameTestPath(t, h, file, "b")
++	if got := h.ToHandle(fs, []string{"b"}); !bytes.Equal(got, file) {
++		t.Fatalf("the new name got handle %x, want the moved %x", got, file)
++	}
++
++	// A directory rename moves the handles below it too, and only those
++	// of the filesystem it happened on.
++	if err := fs.Rename("d", "e"); err != nil {
++		t.Fatal(err)
++	}
++	if err := h.RenameHandles(fs, []string{"d"}, []string{"e"}); err != nil {
++		t.Fatal(err)
++	}
++	renameTestPath(t, h, dir, "e")
++	renameTestPath(t, h, below, "e", "x")
++	renameTestPath(t, h, otherBelow, "d", "x")
++
++	// A new file at an old path is a different file with a new handle.
++	renameTestFile(t, fs, "d/x", "new")
++	renameTestFile(t, fs, "a", "new")
++	if got := h.ToHandle(fs, []string{"d", "x"}); bytes.Equal(got, below) {
++		t.Fatal("a new d/x got the handle of the file moved to e/x")
++	}
++	if got := h.ToHandle(fs, []string{"a"}); bytes.Equal(got, file) {
++		t.Fatal("a new a got the handle of the file moved to b")
++	}
++
++	// A rename onto an existing name drops the replaced entry's handle.
++	if err := fs.Rename("b", "c"); err != nil {
++		t.Fatal(err)
++	}
++	if err := h.RenameHandles(fs, []string{"b"}, []string{"c"}); err != nil {
++		t.Fatal(err)
++	}
++	if _, _, err := h.FromHandle(replaced); err == nil {
++		t.Fatal("the replaced file's handle still resolves")
++	}
++	renameTestPath(t, h, file, "c")
++}
+--- a/nfs4_onrename.go
++++ b/nfs4_onrename.go
+@@ -46,10 +46,16 @@
+ 		return status
+ 	}
+ 
+-	// The client may still hold the file's handle, which names it by its
+-	// old path; invalidated, it answers NFS4ERR_STALE and the client looks
+-	// the new name up, as NFSv3 RENAME does.
+-	oldHandle := c.handler.ToHandle(source.fs, source.child(req.OldName))
++	// A client may hold handles for the entry and, for a directory, for
++	// everything below it. A HandleRenamer moves them to the new path, so
++	// they keep naming the moved files; otherwise the entry's own handle is
++	// invalidated and answers NFS4ERR_STALE, sending the client to look the
++	// new name up. (Changed for davdrive; see ../go-nfs-UPSTREAM.md.)
++	renamer, moves := c.handler.(HandleRenamer)
++	var oldHandle []byte
++	if !moves {
++		oldHandle = c.handler.ToHandle(source.fs, source.child(req.OldName))
++	}
+ 	sourceBefore := source.changeID()
+ 	targetBefore := target.changeID()
+ 	oldPath := nfs4Join(source.fs, source.child(req.OldName))
+@@ -57,7 +63,11 @@
+ 	if err := source.fs.Rename(oldPath, newPath); err != nil {
+ 		return nfs4StatusFromErr(err)
+ 	}
+-	if err := c.handler.InvalidateHandle(source.fs, oldHandle); err != nil {
++	if moves {
++		if err := renamer.RenameHandles(source.fs, source.child(req.OldName), target.child(req.NewName)); err != nil {
++			return nfs4ErrServerFault
++		}
++	} else if err := c.handler.InvalidateHandle(source.fs, oldHandle); err != nil {
+ 		return nfs4ErrServerFault
+ 	}
+ 	return nfs4Encode(res, nfs4RenameRes{
+--- a/nfs4_test.go
++++ b/nfs4_test.go
+@@ -505,6 +505,128 @@
+ 	}
+ }
+ 
++// nfs4RenamingTestHandler moves path-keyed handles on rename, as
++// helpers.CachingHandler does.
++type nfs4RenamingTestHandler struct{ *nfs4TestHandler }
++
++func (h nfs4RenamingTestHandler) RenameHandles(_ billy.Filesystem, from, to []string) error {
++	within := func(p, base []string) bool {
++		return len(p) >= len(base) && strings.Join(p[:len(base)], "/") == strings.Join(base, "/")
++	}
++	for handle, p := range h.handles {
++		switch {
++		case within(p, from):
++			h.handles[handle] = append(append([]string(nil), to...), p[len(from):]...)
++		case within(p, to):
++			delete(h.handles, handle)
++		}
++	}
++	return nil
++}
++
++// nfs4TestContent returns the content of name in fs.
++func nfs4TestContent(t *testing.T, fs billy.Filesystem, name string) string {
++	t.Helper()
++	f, err := fs.Open(name)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer func() { _ = f.Close() }()
++	b, err := io.ReadAll(f)
++	if err != nil {
++		t.Fatal(err)
++	}
++	return string(b)
++}
++
++// With a handler that moves handles on rename, a file stays writable
++// through the handle it was opened with across a rename of the file or of
++// its directory, and a new file at the old path gets a handle of its own.
++// RENAME used to discard the renamed entry's handle and leave the handles
++// below a directory at the old path, so a write after a file rename
++// answered STALE and one after a directory rename landed in the new file
++// created at the old path.
++func TestNFSv4RenameMovesHandles(t *testing.T) {
++	srv, base, fs := newNFS4TestServer(t)
++	handler := nfs4RenamingTestHandler{base}
++	client := nfs4TestCompoundClient(t, srv, handler, "c")
++	if err := fs.MkdirAll("d", 0o755); err != nil {
++		t.Fatal(err)
++	}
++
++	// open creates and opens the file at path and returns its handle and
++	// open stateid.
++	open := func(owner string, path ...string) ([]byte, nfs4StateID) {
++		t.Helper()
++		ops := []nfs4TestOp{{nfs4OpPutRootFH, nil}}
++		for _, dir := range path[:len(path)-1] {
++			ops = append(ops, nfs4TestOp{nfs4OpLookup, nfs4LookupArgs{Name: dir}})
++		}
++		ops = append(ops, nfs4OpenFile(client, path[len(path)-1], owner, &nfs4CreateHow{Mode: nfs4CreateUnchecked}), nfs4TestOp{nfs4OpGetFH, nil})
++		status, resp := nfs4RunCompound(t, srv, handler, ops...)
++		if status != nfs4OK {
++			t.Fatalf("OPEN %v: status = %d", path, status)
++		}
++		for _, op := range ops[:len(ops)-2] {
++			nfs4ExpectOp(t, resp, op.op, nfs4OK, nil)
++		}
++		var opened nfs4OpenRes
++		nfs4ExpectOp(t, resp, nfs4OpOpen, nfs4OK, &opened)
++		var fh []byte
++		nfs4ExpectOp(t, resp, nfs4OpGetFH, nfs4OK, &fh)
++		return fh, opened.StateID
++	}
++	write := func(fh []byte, id nfs4StateID, data string) {
++		t.Helper()
++		status, _ := nfs4RunCompound(t, srv, handler,
++			nfs4TestOp{nfs4OpPutFH, nfs4PutFHArgs{Handle: fh}},
++			nfs4TestOp{nfs4OpWrite, nfs4WriteArgs{StateID: id, Data: []byte(data)}})
++		if status != nfs4OK {
++			t.Fatalf("WRITE %q: status = %d", data, status)
++		}
++	}
++	rename := func(from, to string) {
++		t.Helper()
++		status, _ := nfs4RunCompound(t, srv, handler,
++			nfs4TestOp{nfs4OpPutRootFH, nil},
++			nfs4TestOp{nfs4OpSaveFH, nil},
++			nfs4TestOp{nfs4OpRename, nfs4RenameArgs{OldName: from, NewName: to}})
++		if status != nfs4OK {
++			t.Fatalf("RENAME %s %s: status = %d", from, to, status)
++		}
++	}
++
++	file, fileState := open("o1", "a")
++	rename("a", "b")
++	write(file, fileState, "AAAA")
++	if got := nfs4TestContent(t, fs, "b"); got != "AAAA" {
++		t.Fatalf("b = %q, want AAAA", got)
++	}
++
++	log, logState := open("o2", "d", "log")
++	rename("d", "d.old")
++	write(log, logState, "BBBB")
++	if got := nfs4TestContent(t, fs, "d.old/log"); got != "BBBB" {
++		t.Fatalf("d.old/log = %q, want BBBB", got)
++	}
++
++	if err := fs.MkdirAll("d", 0o755); err != nil {
++		t.Fatal(err)
++	}
++	fresh, _ := open("o3", "d", "log")
++	if bytes.Equal(fresh, log) {
++		t.Fatal("the new d/log got the handle of the file moved to d.old/log")
++	}
++	write(fresh, nfs4AnonymousStateID, "new-file-content")
++	write(log, logState, "CCCC")
++	if got := nfs4TestContent(t, fs, "d.old/log"); got != "CCCC" {
++		t.Fatalf("d.old/log = %q, want CCCC", got)
++	}
++	if got := nfs4TestContent(t, fs, "d/log"); got != "new-file-content" {
++		t.Fatalf("d/log = %q, want new-file-content", got)
++	}
++}
++
+ // nfs4ReadOnlyFS hides billy's write capability, as a read-only export does.
+ type nfs4ReadOnlyFS struct{ billy.Filesystem }
+ 
+--- a/nfs_onrename.go
++++ b/nfs_onrename.go
+@@ -71,7 +71,14 @@
+ 	}
+ 	preDestData := ToFileAttribute(toDirInfo, toDirPath).AsCache()
+ 
+-	oldHandle := userHandle.ToHandle(fs, append(fromPath, string(from.Filename)))
++	// A HandleRenamer moves the handles of the entry, and of everything
++	// below it, to the new path; otherwise the entry's own handle is
++	// invalidated. (Changed for davdrive; see ../go-nfs-UPSTREAM.md.)
++	renamer, moves := userHandle.(HandleRenamer)
++	var oldHandle []byte
++	if !moves {
++		oldHandle = userHandle.ToHandle(fs, append(fromPath, string(from.Filename)))
++	}
+ 
+ 	fromLoc := fs.Join(append(fromPath, string(from.Filename))...)
+ 	toLoc := fs.Join(append(toPath, string(to.Filename))...)
+@@ -87,7 +94,13 @@
+ 		return &NFSStatusError{NFSStatusIO, err}
+ 	}
+ 
+-	if err := userHandle.InvalidateHandle(fs, oldHandle); err != nil {
++	if moves {
++		fromName := append(append([]string(nil), fromPath...), string(from.Filename))
++		toName := append(append([]string(nil), toPath...), string(to.Filename))
++		if err := renamer.RenameHandles(fs, fromName, toName); err != nil {
++			return &NFSStatusError{NFSStatusServerFault, err}
++		}
++	} else if err := userHandle.InvalidateHandle(fs, oldHandle); err != nil {
+ 		return &NFSStatusError{NFSStatusServerFault, err}
+ 	}
+ 
+--- a/nfs_test.go
++++ b/nfs_test.go
+@@ -592,3 +592,81 @@
+ 		t.Fatal("at-EOF read: EOF should be set")
+ 	}
+ }
++
++// A client keeps the handles of a file and of the files below a directory
++// across a rename of either. They used to name the old path: the renamed
++// file's handle went stale, and a handle below a renamed directory answered
++// NOENT and then named whatever was created at the old path.
++func TestRenameMovesHandles(t *testing.T) {
++	listener, err := net.Listen("tcp", "localhost:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	mem := memfs.New()
++	create := func(name, content string) {
++		t.Helper()
++		f, err := mem.Create(name)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if _, err := f.Write([]byte(content)); err != nil {
++			t.Fatal(err)
++		}
++		if err := f.Close(); err != nil {
++			t.Fatal(err)
++		}
++	}
++	create("/a", "a")
++	create("/d/x", "x")
++
++	go func() {
++		_ = nfs.Serve(listener, helpers.NewCachingHandler(helpers.NewNullAuthHandler(mem), 1024))
++	}()
++	c, err := rpc.DialTCP(listener.Addr().Network(), listener.Addr().(*net.TCPAddr).String(), false)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer c.Close()
++	var mounter nfsc.Mount
++	mounter.Client = c
++	target, err := mounter.Mount("/", rpc.AuthNull)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer func() {
++		_ = mounter.Unmount()
++	}()
++
++	_, file, err := target.Lookup("/a", false)
++	if err != nil {
++		t.Fatal(err)
++	}
++	_, below, err := target.Lookup("/d/x", false)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := target.Rename("/a", "/b"); err != nil {
++		t.Fatal(err)
++	}
++	if err := target.Rename("/d", "/e"); err != nil {
++		t.Fatal(err)
++	}
++	if attr, err := target.GetAttr(file); err != nil || attr.Size() != 1 {
++		t.Fatalf("GETATTR through the renamed file's handle: %v, %v", attr, err)
++	}
++	if attr, err := target.GetAttr(below); err != nil || attr.Size() != 1 {
++		t.Fatalf("GETATTR through the handle below the renamed directory: %v, %v", attr, err)
++	}
++
++	create("/d/x", "a new file")
++	_, fresh, err := target.Lookup("/d/x", false)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if bytes.Equal(fresh, below) {
++		t.Fatal("the new d/x got the handle of the file moved to e/x")
++	}
++	if attr, err := target.GetAttr(below); err != nil || attr.Size() != 1 {
++		t.Fatalf("GETATTR through the moved handle after d/x was created again: %v, %v", attr, err)
++	}
++}

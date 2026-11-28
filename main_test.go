@@ -5,13 +5,16 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/rclone/rclone/fs"
 	rlog "github.com/rclone/rclone/fs/log"
@@ -19,6 +22,7 @@ import (
 	nfs "github.com/willscott/go-nfs"
 
 	"github.com/ivuorinen/davdrive/internal/config"
+	"github.com/ivuorinen/davdrive/internal/platform"
 	"github.com/ivuorinen/davdrive/internal/server"
 )
 
@@ -262,8 +266,9 @@ func TestServeUntilStoppedWhileMounted(t *testing.T) {
 	e.mounts.queue(&e.mounts.unmountErrs, errSudo, errSudo)
 
 	done := make(chan struct{})
+	sig := stopSignals(t)
 	go func() {
-		serveUntilStopped(t.Context(), srv, m, false)
+		serveUntilStopped(t.Context(), srv, sig, m, false)
 		close(done)
 	}()
 	stopped := func() bool {
@@ -294,22 +299,98 @@ func TestServeUntilStoppedWhileMounted(t *testing.T) {
 	}
 }
 
-// failedServer is a server that has already failed: Done delivers err.
-type failedServer struct {
+// stopSignals is captureStop for a test: the capture also ends with the
+// test, so a test that fails early leaves no signal caught for the next.
+func stopSignals(t *testing.T) chan os.Signal {
+	t.Helper()
+	sig := captureStop()
+	t.Cleanup(func() { signal.Stop(sig) })
+
+	return sig
+}
+
+// TestServeUntilStoppedSignalDuringUnmount sends a second SIGINT while
+// the unmount is under way, as Ctrl-C at its sudo prompt does. The process
+// must survive it with the server running, since the share is still
+// mounted, and must not retry the unmount at once for it.
+func TestServeUntilStoppedSignalDuringUnmount(t *testing.T) {
+	e := newEnv(t)
+	logs := captureLogs(t)
+	m := e.mount(t, "k")
+	e.mounts.set(m.Mountpoint)
+	errSudo := errors.New("sudo: a password is required")
+	e.mounts.queue(&e.mounts.unmountErrs, errSudo, errSudo)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	e.mounts.onUnmount = func() { once.Do(func() { close(entered); <-release }) }
+	srv := newFakeServer()
+	sig := stopSignals(t)
+	done := make(chan struct{})
+	go func() {
+		serveUntilStopped(t.Context(), srv, sig, m, true)
+		close(done)
+	}()
+	stopped := func() bool {
+		select {
+		case <-done:
+			return true
+		default:
+			return false
+		}
+	}
+
+	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(waitTimeout):
+		t.Fatal("serveUntilStopped did not start unmounting")
+	}
+	// Under default signal handling this ends the test binary.
+	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	close(release)
+	waitFor(t, "the server refuses to stop", func() bool { return logs.contains("keeps running") })
+	time.Sleep(100 * time.Millisecond)
+	if stopped() {
+		t.Fatal("serveUntilStopped returned while the share was still mounted")
+	}
+	_, unmounts := e.mounts.calls()
+	checkUnmounts(t, unmounts, m.Mountpoint, []bool{false, true})
+
+	interruptUntil(t, "serveUntilStopped returns", stopped)
+	select {
+	case <-srv.stopped:
+	default:
+		t.Error("the server was not stopped once the share was unmounted")
+	}
+}
+
+// fakeServer is a server whose failure a test controls: Done delivers
+// what is sent on done.
+type fakeServer struct {
 	done    chan error
 	stopped chan struct{}
 }
 
-func newFailedServer(err error) *failedServer {
-	s := &failedServer{done: make(chan error, 1), stopped: make(chan struct{})}
+func newFakeServer() *fakeServer {
+	return &fakeServer{done: make(chan error, 1), stopped: make(chan struct{})}
+}
+
+// newFailedServer returns a server that has already failed with err.
+func newFailedServer(err error) *fakeServer {
+	s := newFakeServer()
 	s.done <- err
 
 	return s
 }
 
-func (s *failedServer) Done() <-chan error { return s.done }
+func (s *fakeServer) Done() <-chan error { return s.done }
 
-func (s *failedServer) Stop(context.Context) { close(s.stopped) }
+func (s *fakeServer) Stop(context.Context) { close(s.stopped) }
 
 // TestServeUntilStoppedServerFailure expects a failed server to be
 // stopped even though the share cannot be unmounted: it can no longer
@@ -323,7 +404,7 @@ func TestServeUntilStoppedServerFailure(t *testing.T) {
 	e.mounts.queue(&e.mounts.unmountErrs, errBusy, errBusy)
 	srv := newFailedServer(errors.New("NFS server: listener gone"))
 
-	serveUntilStopped(t.Context(), srv, m, true)
+	serveUntilStopped(t.Context(), srv, stopSignals(t), m, true)
 
 	select {
 	case <-srv.stopped:
@@ -400,20 +481,75 @@ func openUntilFull(t *testing.T) []*os.File {
 	}
 }
 
-// TestMountTableError checks every command reports an unreadable mount
-// table instead of guessing.
-func TestMountTableError(t *testing.T) {
-	e := newEnv(t)
+// stateCommands are the command lines that read a share's state before
+// acting: each user-facing command, and mount -f.
+func stateCommands() [][]string {
 	cases := make([][]string, 0, 1+len(nameCommands))
 	cases = append(cases, []string{"mount", "-f"})
 	for _, cmd := range nameCommands {
 		cases = append(cases, []string{cmd})
 	}
-	for _, args := range cases {
+
+	return cases
+}
+
+// TestMountTableError checks every command reports an unreadable mount
+// table instead of guessing.
+func TestMountTableError(t *testing.T) {
+	e := newEnv(t)
+	for _, args := range stateCommands() {
 		e.mounts.queue(&e.mounts.tableErrs, errors.New("getfsstat failed"))
 		if _, err := e.run(t, args...); err == nil || err.Error() != "getfsstat failed" {
 			t.Errorf("%v: err = %v, want the mount table error", args, err)
 		}
+	}
+}
+
+// symlinkMountpoint points share k's mountpoint at a symlink to a
+// directory, and returns that directory and the refusal every command must
+// report.
+func symlinkMountpoint(t *testing.T, e *testEnv) (target, want string) {
+	t.Helper()
+	dir := t.TempDir()
+	target = filepath.Join(dir, "target")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s := e.share("k")
+	s.mountpoint = filepath.Join(dir, "link")
+	if err := os.Symlink("target", s.mountpoint); err != nil {
+		t.Fatal(err)
+	}
+	e.writeConfig(t, s)
+
+	return target, "mountpoint " + s.mountpoint + " is a symlink; set mountpoint to its target, " +
+		platform.Canonical(target)
+}
+
+// TestSymlinkMountpoint checks every command refuses a symlinked
+// mountpoint whose target the kernel has mounted. The mount table lists
+// the target, never the symlink, so unmount would otherwise stop the server
+// under the live mount and mount would stack a second mount on it.
+func TestSymlinkMountpoint(t *testing.T) {
+	e := newEnv(t)
+	target, want := symlinkMountpoint(t, e)
+	e.mounts.set(target)
+	m := e.mount(t, "k")
+	pid, interrupted := fakeDaemon(t)
+	serveControl(t, m.SocketPath(), statusReply(server.Status{PID: pid, Port: 4321, Mountpoint: m.Mountpoint}))
+	for _, args := range stateCommands() {
+		_, err := e.run(t, args...)
+		if err == nil || err.Error() != want {
+			t.Errorf("%v: err = %v, want %q", args, err, want)
+		}
+	}
+	mounts, unmounts := e.mounts.calls()
+	if len(mounts) != 0 || len(unmounts) != 0 {
+		t.Errorf("mount calls %+v, unmount calls %+v; want none", mounts, unmounts)
+	}
+	_ = syscall.Kill(pid, syscall.SIGKILL)
+	if interrupted() {
+		t.Error("the daemon was sent SIGINT")
 	}
 }
 

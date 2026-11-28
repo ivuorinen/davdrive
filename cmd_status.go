@@ -74,6 +74,9 @@ func printStatus(w io.Writer, m *config.Mount, s mountState) {
 		return
 	case st.Stopping:
 		_, _ = fmt.Fprintf(w, "%s: stopping, finishing uploads\n", m.Name)
+	case st.Mountpoint != m.Mountpoint:
+		_, _ = fmt.Fprintf(w, "%s: its server serves %s, not %s\n"+
+			"  fix:     davdrive unmount %s, then davdrive mount %s\n", m.Name, st.Mountpoint, m.Mountpoint, m.Name, m.Name)
 	case s.mounted:
 		_, _ = fmt.Fprintf(w, "%s: mounted at %s\n", m.Name, m.Mountpoint)
 	default:
@@ -88,8 +91,8 @@ func printStatus(w io.Writer, m *config.Mount, s mountState) {
 		st.Port,
 		time.Since(st.Started).Round(time.Second),
 	)
-	_, _ = fmt.Fprintf(w, "  uploads: %d in progress, %d queued, %d failed files\n",
-		st.UploadsInProgress, st.UploadsQueued, st.ErroredFiles)
+	_, _ = fmt.Fprintf(w, "  uploads: %d in progress, %d queued, %d failing (see log)\n",
+		st.UploadsInProgress, st.UploadsQueued, st.UploadsFailing)
 	_, _ = fmt.Fprintf(w, "  cache:   %s in %d files, limit %s\n",
 		fs.SizeSuffix(st.CacheBytes).ByteUnit(), st.CacheFiles, fs.SizeSuffix(st.CacheMaxBytes).ByteUnit())
 	_, _ = fmt.Fprintf(w, "  log:     %s\n", m.LogPath())

@@ -129,6 +129,9 @@ func Load(path string) (*Config, error) {
 			return nil, fmt.Errorf("%s: mounts.%s: %w", path, name, err)
 		}
 	}
+	if err := cfg.checkMountpoints(); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
 
 	return cfg, nil
 }
@@ -217,22 +220,66 @@ func (c *Config) Mount(name string) (*Mount, error) {
 	}
 }
 
+// checkMountpoints refuses two mounts on one mountpoint, or one inside
+// another's. Each command decides whether a share is mounted by its
+// mountpoint alone, so a share sharing another's mountpoint would look like
+// a stale mount of its own, and the advice to clear it, unmount --force,
+// would tear down the other share. A mountpoint inside another share would
+// be created on that share's server.
+func (c *Config) checkMountpoints() error {
+	names := c.Names()
+	for i, a := range names {
+		for _, b := range names[i+1:] {
+			mpA, mpB := c.Mounts[a].Mountpoint, c.Mounts[b].Mountpoint
+			switch {
+			case mpA == mpB:
+				return fmt.Errorf("mounts.%s and mounts.%s use the same mountpoint %s", a, b, mpA)
+			case within(mpB, mpA):
+				return fmt.Errorf("mounts.%s mountpoint %s is inside mounts.%s mountpoint %s", b, mpB, a, mpA)
+			case within(mpA, mpB):
+				return fmt.Errorf("mounts.%s mountpoint %s is inside mounts.%s mountpoint %s", a, mpA, b, mpB)
+			}
+		}
+	}
+
+	return nil
+}
+
+// within reports whether the clean absolute path p lies below dir.
+func within(p, dir string) bool {
+	rel, err := filepath.Rel(dir, p)
+
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
 // SocketPath is the daemon's control socket.
 func (m *Mount) SocketPath() string { return filepath.Join(StateDir(), m.Name+".sock") }
 
 // LogPath is the daemon's log file.
 func (m *Mount) LogPath() string { return filepath.Join(StateDir(), m.Name+".log") }
 
+// CrashLogPath is where the daemon's runtime writes a crash report. It is
+// never rotated, unlike LogPath.
+func (m *Mount) CrashLogPath() string { return filepath.Join(StateDir(), m.Name+".crash.log") }
+
 // LockPath is the file the daemon holds a lock on while it runs.
 func (m *Mount) LockPath() string { return filepath.Join(StateDir(), m.Name+".lock") }
 
 // Password resolves the WebDAV password: $DAVDRIVE_PASSWORD, then
-// password_command, then a prompt when stdin is a terminal.
+// password_command, then a prompt when stdin is a terminal. A password
+// with a line break is refused, as Basic auth cannot carry one (RFC 7617
+// forbids control characters), and the background daemon receives the
+// password as one line on stdin: it would authenticate with the first line
+// while mount -f sent all of it.
 func (m *Mount) Password(ctx context.Context) (string, error) {
 	if m.User == "" {
 		return "", nil
 	}
 	if pw, ok := os.LookupEnv(EnvPassword); ok {
+		if strings.ContainsAny(pw, "\r\n") {
+			return "", fmt.Errorf("%s contains a line break; set it to the password alone", EnvPassword)
+		}
+
 		return pw, nil
 	}
 	if m.PasswordCommand != "" {
@@ -247,8 +294,11 @@ func (m *Mount) Password(ctx context.Context) (string, error) {
 			return "", fmt.Errorf("password_command: %w", err)
 		}
 		pw := strings.TrimRight(string(out), "\r\n")
-		if pw == "" {
+		switch {
+		case pw == "":
 			return "", errors.New("password_command printed nothing")
+		case strings.ContainsAny(pw, "\r\n"):
+			return "", errors.New("password_command printed more than one line; make it print only the password")
 		}
 
 		return pw, nil

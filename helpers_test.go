@@ -234,7 +234,10 @@ type unmountCall struct {
 
 // fakeMounts is an in-memory mount table. Errors queued in mountErrs,
 // unmountErrs and tableErrs are returned by successive calls, then calls
-// succeed.
+// succeed. onMount and onUnmount, when set before the code under test
+// runs, are called at the start of each mount and unmount: a test acts
+// there while the code waits on the mount tool, as it would on a sudo
+// prompt.
 type fakeMounts struct {
 	mu          sync.Mutex
 	mounted     map[string]bool
@@ -243,6 +246,8 @@ type fakeMounts struct {
 	tableErrs   []error
 	mountCalls  []mountCall
 	unmounts    []unmountCall
+	onMount     func()
+	onUnmount   func()
 }
 
 func installFakeMounts(t *testing.T) *fakeMounts {
@@ -266,6 +271,9 @@ func popErr(q *[]error) error {
 }
 
 func (f *fakeMounts) mount(port int, mountpoint string, _ []string) error {
+	if f.onMount != nil {
+		f.onMount()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.mountCalls = append(f.mountCalls, mountCall{port, mountpoint})
@@ -278,6 +286,9 @@ func (f *fakeMounts) mount(port int, mountpoint string, _ []string) error {
 }
 
 func (f *fakeMounts) unmount(mountpoint string, force, interactive bool) error {
+	if f.onUnmount != nil {
+		f.onUnmount()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.unmounts = append(f.unmounts, unmountCall{mountpoint, force, interactive})

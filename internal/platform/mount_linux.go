@@ -9,12 +9,16 @@ import (
 
 // Mount mounts the NFSv4 export served on 127.0.0.1:port at mountpoint.
 // Linux allows NFS mounts only for root, so mount(8) runs through sudo
-// unless the caller already is root.
+// unless the caller already is root. nosuid and nodev come first, so only
+// an explicit suid or dev in the user's options undoes them: a root-made
+// NFS mount honors setuid bits and device nodes, and once a dead server's
+// unprivileged port is free, any local account can bind it and answer the
+// kernel's reconnect with a setuid-root file of its own.
 func Mount(port int, mountpoint string, options []string) error {
 	if !hasMountNFS() {
 		return errors.New("mount.nfs not found: install nfs-common (Debian, Ubuntu, Pop!_OS)")
 	}
-	opts := append([]string{"vers=4.0", "proto=tcp", "port=" + strconv.Itoa(port)}, options...)
+	opts := append([]string{"vers=4.0", "proto=tcp", "nosuid", "nodev", "port=" + strconv.Itoa(port)}, options...)
 	argv := privileged(true, "mount", "-t", "nfs", "-o", strings.Join(opts, ","), "127.0.0.1:/", mountpoint)
 
 	return run(argv[0], argv[1:]...)

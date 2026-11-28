@@ -1,8 +1,3 @@
-Third-party notices for davdrive
-
-davdrive release binaries include the packages below. Each is listed with its
-licence, followed by the licence text its authors ship. davdrive's own licence
-is in LICENSE.
 {{ range . }}
 ================================================================================
 {{ .Name }}

@@ -1,6 +1,10 @@
 package nfs
 
-import "errors"
+import (
+	"errors"
+	"os"
+	"strings"
+)
 
 // ByteRangeLocker is the byte-range lock table behind NFSv4 LOCK, LOCKT and
 // LOCKU. NFSv4 protocol state (lock stateids, seqids, client leases) stays in
@@ -20,6 +24,18 @@ type ByteRangeLocker interface {
 	ReleaseOwner(owner LockOwner)
 	// ReleaseClient drops every range held by any owner of client.
 	ReleaseClient(client string)
+	// RenamePath moves the ranges held on from, and on every path below
+	// it, to the matching path under to, after a rename moved the files
+	// there; locks belong to the file, not its name. Ranges held on to and
+	// below it are dropped: they were on the entry the rename replaced,
+	// which no longer has a name. (Changed for davdrive; see
+	// ../go-nfs-UPSTREAM.md.)
+	RenamePath(from, to string)
+}
+
+// pathWithin reports whether path is base or lies below it.
+func pathWithin(path, base string) bool {
+	return path == base || (len(path) > len(base) && strings.HasPrefix(path, base) && os.IsPathSeparator(path[len(base)]))
 }
 
 // LockOwner identifies a lock holder: Client is the protocol client (NFSv4

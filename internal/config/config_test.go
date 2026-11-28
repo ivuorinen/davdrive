@@ -33,6 +33,8 @@ func TestLoadValidation(t *testing.T) {
 	}{
 		{"https", mountTOML("k", https, "/mnt/k"), ""},
 		{"http to loopback", mountTOML("k", "http://127.0.0.1:8080", "/mnt/k"), ""},
+		{"http to another loopback address", mountTOML("k", "http://127.0.0.2:8080", "/mnt/k"), ""},
+		{"http to IPv4-mapped loopback", mountTOML("k", "http://[::ffff:127.0.0.1]:8080", "/mnt/k"), ""},
 		{"http to localhost", mountTOML("k", "http://localhost", "/mnt/k"), ""},
 		{"http to a remote host", mountTOML("k", "http://dav.example", "/mnt/k"), "use https://"},
 		{"not http", mountTOML("k", "ftp://dav.example", "/mnt/k"), "not an http(s) URL"},
@@ -40,6 +42,19 @@ func TestLoadValidation(t *testing.T) {
 		{"bad name", mountTOML(`"a b"`, https, "/mnt/k"), "name may contain only"},
 		{"relative mountpoint", mountTOML("k", https, "kDrive"), "must be absolute"},
 		{"missing mountpoint", "[mounts.k]\nurl = \"" + https + "\"\n", "mountpoint is required"},
+		{
+			"shared mountpoint", mountTOML("a", https, "~/kDrive") + mountTOML("b", https, "~/kDrive/"),
+			"mounts.a and mounts.b use the same mountpoint " + filepath.Join(home, "kDrive"),
+		},
+		{
+			"mountpoint inside another", mountTOML("a", https, "/mnt/k/sub") + mountTOML("b", https, "/mnt/k"),
+			"mounts.a mountpoint /mnt/k/sub is inside mounts.b mountpoint /mnt/k",
+		},
+		{
+			"mountpoint containing another", mountTOML("a", https, "/mnt/k") + mountTOML("b", https, "/mnt/k/sub"),
+			"mounts.b mountpoint /mnt/k/sub is inside mounts.a mountpoint /mnt/k",
+		},
+		{"sibling mountpoints", mountTOML("a", https, "/mnt/k") + mountTOML("b", https, "/mnt/k2"), ""},
 	} {
 		_, err := Load(writeConfig(t, tc.body))
 		switch {
@@ -112,6 +127,7 @@ func TestPathsFollowXDG(t *testing.T) {
 		{"config", DefaultPath(), filepath.Join(cfgHome, "davdrive", "config.toml")},
 		{"socket", m.SocketPath(), filepath.Join(state, "davdrive", "k.sock")},
 		{"log", m.LogPath(), filepath.Join(state, "davdrive", "k.log")},
+		{"crash log", m.CrashLogPath(), filepath.Join(state, "davdrive", "k.crash.log")},
 		{"lock", m.LockPath(), filepath.Join(state, "davdrive", "k.lock")},
 		{"cache", CacheDir(), filepath.Join(cache, "davdrive")},
 	} {
@@ -220,6 +236,18 @@ func TestPassword(t *testing.T) {
 		{name: "command reads stdin", command: "head -n 1", stdin: "typed\n", want: "typed"},
 		{name: "command fails", command: "exit 3", wantErr: "password_command: exit status 3"},
 		{name: "command prints nothing", command: "true", wantErr: "password_command printed nothing"},
+		{
+			name: "command prints several lines", command: `printf 'secret\nlogin: me\n'`,
+			wantErr: "password_command printed more than one line; make it print only the password",
+		},
+		{
+			name: "environment value with a line break", env: new("secret\nmore"),
+			wantErr: EnvPassword + " contains a line break; set it to the password alone",
+		},
+		{
+			name: "environment value with a carriage return", env: new("secret\r"),
+			wantErr: EnvPassword + " contains a line break; set it to the password alone",
+		},
 		{name: "no terminal", wantErr: "no password for k: set password_command or " + EnvPassword},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
