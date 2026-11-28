@@ -618,3 +618,51 @@ func TestNFSListenerFailureReportsDone(t *testing.T) {
 		t.Fatal("NFS listener failure was not reported on Done")
 	}
 }
+
+// TestStopWaitsForUploads stops a server while the remote holds an upload
+// and expects Stop to wait for it however long it takes, as unmount
+// promises, and the file to reach the remote.
+func TestStopWaitsForUploads(t *testing.T) {
+	isolate(t)
+	hold := make(chan struct{})
+	dav := newDAV(t, davOptions{holdPUT: hold})
+	m := newMount("stopwait", dav.URL)
+	m.VFS = map[string]any{optWriteBack: fastWriteBack}
+	s, stop := startServer(t, m, "")
+	var release sync.Once
+	t.Cleanup(func() { release.Do(func() { close(hold) }) }) // runs before the server stops
+	data := []byte("slow to upload")
+	if err := s.vfs.WriteFile("slow.txt", data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the upload to start", func() bool {
+		st, err := Query(t.Context(), m.SocketPath())
+
+		return err == nil && st.UploadsInProgress == 1
+	})
+
+	stopped := make(chan struct{})
+	go func() {
+		stop(context.WithoutCancel(t.Context()))
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+		t.Fatal("Stop returned while an upload was pending")
+	case <-time.After(time.Second):
+	}
+	release.Do(func() { close(hold) })
+	select {
+	case <-stopped:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Stop did not return after the upload finished")
+	}
+	f, err := dav.files.OpenFile(t.Context(), "/slow.txt", os.O_RDONLY, 0)
+	if err != nil {
+		t.Fatalf("file missing on the remote: %v", err)
+	}
+	defer func() { _ = f.Close() }()
+	if got, _ := io.ReadAll(f); !bytes.Equal(got, data) {
+		t.Errorf("remote content = %q, want %q", got, data)
+	}
+}

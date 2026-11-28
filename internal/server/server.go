@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -33,9 +34,6 @@ import (
 )
 
 const (
-	// shutdownWait bounds how long Stop waits for pending uploads. Files
-	// still pending stay in the VFS cache and upload on the next mount.
-	shutdownWait = 10 * time.Minute
 	// handleLimit is how many NFS file handles are remembered; rclone's
 	// default for serve nfs.
 	handleLimit = 1_000_000
@@ -221,6 +219,12 @@ func newRemote(ctx context.Context, m *config.Mount, password string) (fs.Fs, er
 // pending uploads finish, and the control socket closes last so that
 // status can report the uploads meanwhile. The caller unmounts first; the
 // server must not stop under a live mount, which would then hang.
+//
+// Stop waits for every pending upload however long it takes, as unmount
+// promises; an upload that keeps failing keeps it waiting, and status
+// reports it as failing. The ways out are outside: Ctrl-C on unmount
+// stops only the waiting, and a second signal to the daemon quits at
+// once, leaving the files in the cache for the next mount.
 func (s *Server) Stop(ctx context.Context) {
 	s.stopping.Store(true)
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -234,7 +238,7 @@ func (s *Server) Stop(ctx context.Context) {
 	// path, by then a successor's. Closing both here settles it.
 	_ = s.nfsLn.Close()
 	cancel()
-	s.vfs.WaitForWriters(shutdownWait)
+	s.vfs.WaitForWriters(math.MaxInt64)
 	s.vfs.Shutdown()
 	s.cancel()
 	_ = s.control.Close()
