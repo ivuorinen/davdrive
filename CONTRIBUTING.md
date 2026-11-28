@@ -39,7 +39,7 @@ mise run lint        # golangci-lint for darwin and linux, reporting only
 mise run vuln        # govulncheck: reachable vulnerabilities only
 mise run snapshot    # goreleaser check, then the release build into dist/, unsigned and unpublished
 
-markdownlint-cli2 README.md CONTRIBUTING.md third_party/go-nfs-UPSTREAM.md
+markdownlint-cli2 README.md CONTRIBUTING.md AGENTS.md third_party/go-nfs-UPSTREAM.md
 editorconfig-checker
 ```
 
