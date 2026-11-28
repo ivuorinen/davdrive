@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -59,6 +60,37 @@ func TestStatusAnswersDuringSlowListing(t *testing.T) {
 		if st.Port != s.Port() {
 			t.Fatalf("status port = %d, want %d", st.Port, s.Port())
 		}
+	}
+}
+
+// TestQueryDuringStartUp holds the remote's root listing, which keeps
+// Start connecting, and expects a query to report the share not running
+// at once instead of hanging on a socket nothing answers yet.
+func TestQueryDuringStartUp(t *testing.T) {
+	isolate(t)
+	held := newHeldListing(t, "")
+	dav := newDAV(t, davOptions{holdList: held})
+	m := newMount("starting", dav.URL)
+	started := make(chan *Server, 1)
+	go func() {
+		s, err := Start(context.WithoutCancel(t.Context()), m, "")
+		if err != nil {
+			t.Errorf("Start: %v", err)
+		}
+		started <- s
+	}()
+	waitHeld(t, held)
+
+	if _, err := queryWithin(t, m.SocketPath(), time.Second); !errors.Is(err, ErrNotRunning) {
+		t.Errorf("Query during start-up: err = %v, want ErrNotRunning", err)
+	}
+
+	held.done()
+	if s := <-started; s != nil {
+		if _, err := Query(t.Context(), m.SocketPath()); err != nil {
+			t.Errorf("Query after start-up: %v", err)
+		}
+		s.Stop(context.WithoutCancel(t.Context()))
 	}
 }
 

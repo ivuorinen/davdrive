@@ -73,6 +73,12 @@ type Server struct {
 
 // Start connects to the remote and starts serving it. ctx bounds the
 // start-up only; the server runs until Stop.
+//
+// The control socket is claimed only once start-up has finished: a socket
+// that accepts connections nobody answers yet makes status and mount
+// report a starting server as hung. Until then a query finds no socket
+// and reports the share not running, and the lock taken first still
+// refuses a second server.
 func Start(ctx context.Context, m *config.Mount, password string) (*Server, error) {
 	if err := os.MkdirAll(config.StateDir(), 0o700); err != nil {
 		return nil, err
@@ -81,15 +87,19 @@ func Start(ctx context.Context, m *config.Mount, password string) (*Server, erro
 	if err != nil {
 		return nil, err
 	}
-	controlLn, err := listenControl(m.SocketPath())
+	s, err := start(ctx, m, password)
 	if err != nil {
 		_ = lock.Close()
 
 		return nil, err
 	}
-	s, err := start(ctx, m, password)
+	controlLn, err := listenControl(m.SocketPath())
 	if err != nil {
-		_ = controlLn.Close() // unlinks the socket file
+		// Nothing is mounted or written yet: no uploads to wait for.
+		_ = s.nfs.Close()
+		_ = s.nfsLn.Close()
+		s.vfs.Shutdown()
+		s.cancel()
 		_ = lock.Close()
 
 		return nil, err

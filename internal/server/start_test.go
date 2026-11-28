@@ -428,10 +428,12 @@ func TestStartRefusesSecondServer(t *testing.T) {
 }
 
 // TestStartRefusesLiveSocket finds something answering on the control
-// socket and expects Start to leave it alone and release the lock.
+// socket once start-up is done and expects Start to leave it alone and
+// release the lock.
 func TestStartRefusesLiveSocket(t *testing.T) {
 	isolate(t)
-	m := newMount("live", "http://127.0.0.1:1/")
+	dav := newDAV(t, davOptions{})
+	m := newMount("live", dav.URL)
 	if err := os.MkdirAll(config.StateDir(), 0o700); err != nil {
 		t.Fatal(err)
 	}
