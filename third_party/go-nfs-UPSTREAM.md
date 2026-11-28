@@ -2,11 +2,11 @@
 
 `third_party/go-nfs` is [willscott/go-nfs](https://github.com/willscott/go-nfs) at commit
 `19d471546678bc0ab58ac2de14b043228a4d2468` (master, 2026-11-24, untagged: NFSv4 support is not in a release yet)
-with the four patches below applied; the patch files sit in that directory too. Tests, examples, CI files,
+with the five patches below applied; the patch files sit in that directory too. Tests, examples, CI files,
 upstream's own docs and the unused `helpers/memfs` package are left out. `go.mod` at the repository root points
 there with a `replace` directive.
 
-Delete `third_party/go-nfs`, this file and the `replace` once upstream releases a version with all four fixes, then
+Delete `third_party/go-nfs`, this file and the `replace` once upstream releases a version with all five fixes, then
 require that version.
 
 ## Updating to a newer upstream commit
@@ -19,22 +19,24 @@ rsync -a --delete --filter='P *.patch' \
   --exclude README.md --exclude CONTRIBUTING.md --exclude SECURITY.md --exclude helpers/memfs \
   <upstream>/ third_party/go-nfs/
 rm -rf third_party/go-nfs/helpers/memfs
-git apply --directory=third_party/go-nfs \
+git apply --directory=third_party/go-nfs --exclude='*_test.go' \
   third_party/go-nfs/hidden-system-attrs.patch third_party/go-nfs/rpc-auth.patch \
-  third_party/go-nfs/accept-retry.patch third_party/go-nfs/create-exists.patch
+  third_party/go-nfs/accept-retry.patch third_party/go-nfs/create-exists.patch \
+  third_party/go-nfs/rename-handles.patch
 (cd third_party/go-nfs && go mod tidy)
 ```
 
 `--directory` is required: run inside `third_party/go-nfs`, `git apply` resolves the patch paths from the
-repository root and silently skips them. Run upstream's tests on `<upstream>` with the patches applied, in that
-order, before copying.
+repository root and silently skips them. The patches carry their tests, which `--exclude='*_test.go'` leaves out
+of the copy as the `rsync` leaves out upstream's. Run upstream's tests on `<upstream>` with the patches applied,
+in that order, before copying; there `git apply` without `--exclude` adds the patches' tests too.
 
 `go mod tidy` drops the requirements of what the copy leaves out: `github.com/willscott/memphis`, which only
 `example/osview` imports, its five indirect modules, and the `go.sum` lines of test-only modules. So `go.mod` and
 `go.sum` differ from upstream's on purpose, and a rebuild recreates the difference; do not edit them by hand.
 
-Each modified file carries a `(Changed for davdrive; see ../go-nfs-UPSTREAM.md.)` comment, as the Apache-2.0
-licence requires. Leave those lines out of upstream pull requests.
+Each modified file carries a `(Changed for davdrive; see ../go-nfs-UPSTREAM.md.)` comment (`../../` from
+`helpers/`), as the Apache-2.0 licence requires. Leave those lines out of upstream pull requests.
 
 ## `hidden-system-attrs.patch`: stop advertising `hidden` and `system`
 
@@ -128,3 +130,28 @@ Upstream pull request text:
 > stops excluding anyone (the macOS client looks the name up first). This checks the name with `Lstat` before
 > `MkdirAll`, as `nfs4OnOpen` does for `GUARDED4`. A raw COMPOUND of `PUTROOTFH` and `CREATE` sent twice used
 > to answer `NFS4_OK` both times; the second now answers `NFS4ERR_EXIST`. `go test ./...` passes.
+
+## `rename-handles.patch`: move filehandles on rename
+
+`CachingHandler` maps each filehandle to a path. `RENAME` (NFSv3 and NFSv4) invalidated the renamed entry's handle
+and left the handles below a renamed directory at the old path, while `GETATTR` advertises `FH4_PERSISTENT`. A
+file renamed while open went stale under the program writing it (log rotation), and a handle below a renamed
+directory answered `NOENT`, then named whatever was created at the old path next: writes through a descriptor
+opened on the old file landed in the new one. The patch adds an optional `HandleRenamer` interface, which
+`CachingHandler` implements: after a successful rename it re-points the handles of the entry and of everything
+below it at the new path, keeping their UUIDs, and drops those of the entry the rename replaced. A handler without
+it keeps today's invalidation.
+
+Upstream pull request text:
+
+> **rename: move path-keyed filehandles instead of discarding them**
+>
+> `CachingHandler` keys handles by path, and `RENAME` only invalidates the renamed entry's handle. An open file
+> that is renamed goes `NFS4ERR_STALE` (`GETATTR` promises `FH4_PERSISTENT`), and handles below a renamed
+> directory keep naming the old path: I/O through them answers `NOENT`, and once a file is created at the old path
+> they silently refer to it. Through `nfs4OnCompound`: OPEN `d/log`, RENAME `d` to `d.old`, create a new `d/log`,
+> WRITE through the first handle, and the data lands in the new `d/log`. This adds an optional
+> `HandleRenamer` interface, implemented by `CachingHandler`, that both `RENAME`s call after a successful rename to
+> move the handles of the entry and of everything below it, and to drop those of a replaced target. Handlers
+> without it keep the old behaviour. New tests cover the cache, NFSv3 through the client, and NFSv4 compounds;
+> `go test ./...` passes.

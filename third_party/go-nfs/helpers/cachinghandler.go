@@ -4,7 +4,9 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"io/fs"
+	"os"
 	"reflect"
+	"strings"
 	"sync"
 
 	"github.com/willscott/go-nfs"
@@ -236,6 +238,114 @@ func (c *CachingHandler) InvalidateHandle(fs billy.Filesystem, handle []byte) er
 	}
 	c.activeHandles.Remove(id)
 	return nil
+}
+
+// RenameHandles implements nfs.HandleRenamer. Each handle of from, or of a
+// path below it, keeps its UUID and is re-pointed at the same place under
+// to; each handle of to, or of a path below it, is dropped. Paths below are
+// looked for only when to is a directory after the rename, or cannot be
+// statted, because finding them walks every cached path; a file rename
+// costs two map lookups. (Changed for davdrive; see
+// ../../go-nfs-UPSTREAM.md.)
+func (c *CachingHandler) RenameHandles(f billy.Filesystem, from, to []string) error {
+	fromKey, toKey := f.Join(from...), f.Join(to...)
+	if fromKey == toKey {
+		return nil
+	}
+	info, err := f.Lstat(toKey)
+	subtree := err != nil || info.IsDir()
+
+	c.reverseHandlesMu.Lock()
+	defer c.reverseHandlesMu.Unlock()
+
+	moveKeys, dropKeys := []string{fromKey}, []string{toKey}
+	if subtree {
+		moveKeys, dropKeys = nil, nil
+		for key := range c.reverseHandles {
+			if pathWithin(key, fromKey) {
+				moveKeys = append(moveKeys, key)
+			} else if pathWithin(key, toKey) {
+				dropKeys = append(dropKeys, key)
+			}
+		}
+	}
+
+	for _, key := range dropKeys {
+		for _, id := range c.takeReverseLocked(f, key) {
+			c.activeHandles.Remove(id)
+		}
+	}
+	// Moves are collected before any is applied, so a handle is never
+	// moved twice by landing on a key that is still to be visited.
+	type move struct {
+		id uuid.UUID
+		e  entry
+	}
+	var moves []move
+	for _, key := range moveKeys {
+		for _, id := range c.takeReverseLocked(f, key) {
+			e, ok := c.activeHandles.Peek(id)
+			if !ok {
+				continue
+			}
+			if !hasPathPrefix(e.p, from) {
+				// The handle's path is spelled differently from the
+				// one renamed; stale is safe where a guess is not.
+				c.activeHandles.Remove(id)
+				continue
+			}
+			p := make([]string, 0, len(to)+len(e.p)-len(from))
+			p = append(append(p, to...), e.p[len(from):]...)
+			moves = append(moves, move{id, entry{e.f, p}})
+		}
+	}
+	for _, m := range moves {
+		c.activeHandles.Add(m.id, m.e)
+		key := f.Join(m.e.p...)
+		c.reverseHandles[key] = append(c.reverseHandles[key], m.id)
+	}
+	return nil
+}
+
+// takeReverseLocked removes from the reverse entry for key the handles that
+// belong to f, or are no longer cached, and returns those of f. Handles of
+// other filesystems that share the path stay where they are.
+func (c *CachingHandler) takeReverseLocked(f billy.Filesystem, key string) []uuid.UUID {
+	var taken, kept []uuid.UUID
+	for _, id := range c.reverseHandles[key] {
+		e, ok := c.activeHandles.Peek(id)
+		switch {
+		case !ok:
+		case reflect.DeepEqual(e.f, f):
+			taken = append(taken, id)
+		default:
+			kept = append(kept, id)
+		}
+	}
+	if len(kept) == 0 {
+		delete(c.reverseHandles, key)
+	} else {
+		c.reverseHandles[key] = kept
+	}
+	return taken
+}
+
+// pathWithin reports whether the joined path key is base or lies below it.
+func pathWithin(key, base string) bool {
+	return key == base || (len(key) > len(base) && strings.HasPrefix(key, base) && os.IsPathSeparator(key[len(base)]))
+}
+
+// hasPathPrefix reports whether p starts with the elements of prefix.
+func hasPathPrefix(p, prefix []string) bool {
+	if len(p) < len(prefix) {
+		return false
+	}
+	for i := range prefix {
+		if p[i] != prefix[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // HandleLimit exports how many file handles can be safely stored by this cache.

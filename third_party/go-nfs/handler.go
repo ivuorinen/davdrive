@@ -33,6 +33,20 @@ type Handler interface {
 	HandleLimit() int
 }
 
+// HandleRenamer is implemented by a Handler whose handles name files by
+// path. RENAME calls RenameHandles after a successful rename of from to to
+// on fs, so that a handle a client already holds keeps naming the moved
+// file instead of going stale (a renamed file) or following the old path to
+// whatever is created there next (a file below a renamed directory). It moves
+// the handles of from and of everything below it to the matching path under
+// to, and drops the handles of to and of everything below it, which named
+// the entry the rename replaced. A Handler without it gets the handle of
+// from invalidated instead. (Changed for davdrive; see
+// ../go-nfs-UPSTREAM.md.)
+type HandleRenamer interface {
+	RenameHandles(fs billy.Filesystem, from, to []string) error
+}
+
 // UnixChange extends the billy `Change` interface with support for special files.
 type UnixChange interface {
 	billy.Change
