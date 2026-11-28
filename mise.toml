@@ -94,9 +94,13 @@ run = "govulncheck ./..."
 description = "Write build/THIRD_PARTY_NOTICES.txt, the licences and NOTICE files of all linked packages"
 run = "sh tools/notices.sh"
 
+# The release path (.goreleaser.yaml, its before hooks and the four
+# cross-builds) otherwise runs for the first time after a tag is pushed, and a
+# failure there leaves a published tag without binaries. goreleaser check also
+# fails on deprecated fields, which a release run only warns about.
 [tasks.snapshot]
-description = "Build unsigned release artifacts into dist/ without publishing"
-run = "goreleaser release --snapshot --clean --skip=sign,publish"
+description = "Check the GoReleaser config and build unsigned release artifacts into dist/ without publishing"
+run = ["goreleaser check", "goreleaser release --snapshot --clean --skip=sign,publish"]
 
 [tasks.clean]
 description = "Remove build artifacts"
@@ -142,5 +146,5 @@ echo "Tag $tag pushed. GitHub Actions will build and sign the release."
 '''
 
 [tasks.all]
-description = "Lint, race-enabled tests, vulnerability scan and build: the CI gates"
-depends = ["lint", "test-race", "vuln", "build"]
+description = "Lint, race-enabled tests, vulnerability scan, build and release dry run: the CI gates"
+depends = ["lint", "test-race", "vuln", "build", "snapshot"]

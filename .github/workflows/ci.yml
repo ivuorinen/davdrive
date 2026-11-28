@@ -59,6 +59,12 @@ jobs:
       - name: Build
         run: mise run build
 
+      # goreleaser check, the before hooks (go mod tidy, tools/notices.sh) and
+      # the four cross-builds, so a broken release path fails here and not
+      # after a tag is pushed.
+      - name: Release dry run (GoReleaser snapshot)
+        run: mise run snapshot
+
   test-macos:
     name: Test (macOS)
     # internal/platform's darwin implementation and the wire-level access
