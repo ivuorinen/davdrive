@@ -42,6 +42,12 @@ type sidecar struct {
 	data  []byte
 	mode  os.FileMode
 	mtime time.Time
+	// removed is set once the sidecar has left the store: removed,
+	// renamed over, or dropped as an orphan. A handle opened before then
+	// still reaches it, and growth through that handle must not be
+	// charged to the store, which no longer counts the sidecar and so
+	// would never free those bytes; see resize.
+	removed bool
 }
 
 func newSidecars(uid, gid uint32) *sidecars {
@@ -111,8 +117,7 @@ func (s *sidecars) list(dir string, exists func(name string) bool) []os.FileInfo
 			continue
 		}
 		if owner, ok := strings.CutPrefix(path.Base(name), "._"); ok && !exists(owner) {
-			s.size -= int64(len(sc.data))
-			delete(s.files, name)
+			s.drop(sc)
 
 			continue
 		}
@@ -136,6 +141,13 @@ func (s *sidecars) hasChildren(dir string) bool {
 	return false
 }
 
+// drop takes sc out of the store and frees its bytes; the caller holds mu.
+func (s *sidecars) drop(sc *sidecar) {
+	s.size -= int64(len(sc.data))
+	sc.removed = true
+	delete(s.files, sc.name)
+}
+
 func (s *sidecars) remove(name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -143,8 +155,7 @@ func (s *sidecars) remove(name string) error {
 	if !ok {
 		return os.ErrNotExist
 	}
-	s.size -= int64(len(sc.data))
-	delete(s.files, name)
+	s.drop(sc)
 
 	return nil
 }
@@ -157,7 +168,7 @@ func (s *sidecars) rename(from, to string) error {
 		return os.ErrNotExist
 	}
 	if old, ok := s.files[to]; ok && old != sc {
-		s.size -= int64(len(old.data))
+		s.drop(old)
 	}
 	delete(s.files, from)
 	sc.name = to
@@ -205,8 +216,13 @@ func (s *sidecars) chmod(name string, mode os.FileMode) error {
 }
 
 // resize sets the length of sc's data, zero-filling growth; the caller
-// holds mu.
+// holds mu. A sidecar that has left the store answers os.ErrNotExist, as
+// a write to a removed file does over NFS, instead of growing bytes the
+// store would count and never free.
 func (s *sidecars) resize(sc *sidecar, size int64) error {
+	if sc.removed {
+		return os.ErrNotExist
+	}
 	old := int64(len(sc.data))
 	if s.size+size-old > sidecarLimit {
 		return syscall.ENOSPC

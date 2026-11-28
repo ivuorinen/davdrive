@@ -318,6 +318,29 @@ func TestRenameOntoExistingTarget(t *testing.T) {
 	}
 }
 
+// TestWriteToDetachedSidecar writes through handles opened before their
+// sidecar was removed or renamed over, as a WRITE on one NFS connection
+// racing a REMOVE or RENAME on another does, and expects the write
+// refused and nothing charged to the store for a sidecar it no longer
+// holds.
+func TestWriteToDetachedSidecar(t *testing.T) {
+	f := newTestFS(t, t.TempDir())
+	removed := createSidecar(t, f, "._x", "abc")
+	must(t, f.Remove("._x"))
+	_, err := removed.Write([]byte("more"))
+	wantIs(t, err, os.ErrNotExist)
+	wantIs(t, removed.Truncate(100), os.ErrNotExist)
+
+	replaced := createSidecar(t, f, "._y", "abc")
+	createSidecar(t, f, "._z", "12")
+	must(t, f.Rename("._z", "._y"))
+	_, err = replaced.Write([]byte("more"))
+	wantIs(t, err, os.ErrNotExist)
+	if f.side.size != 2 {
+		t.Fatalf("sidecar store counts %d bytes, want 2", f.side.size)
+	}
+}
+
 func TestRemoveSidecar(t *testing.T) {
 	f := newTestFS(t, t.TempDir())
 	createSidecar(t, f, sideA, xattrs)
