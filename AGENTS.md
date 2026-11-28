@@ -29,8 +29,8 @@ the patch there with its upstream pull request text.
 Tools are pinned in `mise.toml`; Go comes from `go.mod`. Use the mise tasks rather than calling `go` or
 `golangci-lint` directly, so local runs match CI.
 
-- `mise run all`: lint, race-enabled tests, govulncheck and build, the same gates as CI. Run it before calling a
-  change done.
+- `mise run all`: lint, race-enabled tests, govulncheck and build, the gates CI runs on Linux. Run it before
+  calling a change done; CI also runs the tests on macOS.
 - `mise run test-short` for a quick loop. `mise run test` adds `TestConcurrentWrites` (about 20 s).
 - `mise run lint` lints for both `GOOS=darwin` and `GOOS=linux`. A bare `golangci-lint run` rewrites files, since
   `.golangci.yml` sets `fix: true`.

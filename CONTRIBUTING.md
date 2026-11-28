@@ -25,8 +25,7 @@
 
 ## Build, test, lint
 
-`mise.toml` pins the tools (Go itself comes from `go.mod`) and holds the tasks CI runs, so `mise run all` locally
-is the same gate as CI:
+`mise.toml` pins the tools (Go itself comes from `go.mod`) and holds the tasks CI runs:
 
 ```sh
 mise install         # the pinned tools, checked against mise.lock
@@ -43,8 +42,11 @@ markdownlint-cli2 README.md CONTRIBUTING.md third_party/go-nfs-UPSTREAM.md
 editorconfig-checker
 ```
 
-`test-race` skips `TestConcurrentWrites` under the race detector, because it reaches a data race inside rclone
-([#2](https://github.com/ivuorinen/davdrive/issues/2)), and runs it once more without it.
+CI runs the `mise run all` gates on Linux, and `mise run test-race` again on macOS, so both platform
+implementations are tested; a local `mise run all` tests only the platform it runs on. On Linux, CI also runs
+`TestReservedPortListenerAcceptsReservedPorts` as root, since a non-root user cannot bind the reserved port it
+needs and the test skips. `test-race` skips `TestConcurrentWrites` under the race detector, because it reaches a
+data race inside rclone ([#2](https://github.com/ivuorinen/davdrive/issues/2)), and runs it once more without it.
 
 When `mise.toml`'s tools change, `mise lock` updates `mise.lock` for the four platforms in its `lockfile_platforms`
 setting; commit both. CI installs with `--locked` and fails on a tool the lockfile does not list.
