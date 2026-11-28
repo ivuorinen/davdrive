@@ -144,6 +144,9 @@ server quits at once. If the server is killed with uploads pending, the changed 
 on the next `mount`, as long as the share's `url` and `user` are unchanged: the cache is kept per URL and user, so
 files pending for one remote never reach another.
 
+After changing a mounted share's `mountpoint`, run `unmount` and then `mount`: `mount` does not mount a running
+server at a second place, since the server would only ever unmount the first, and `status` reports the mismatch.
+
 ## How caching works
 
 `davdrive` uses rclone's `full` VFS cache mode:

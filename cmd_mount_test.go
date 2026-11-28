@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -50,9 +49,13 @@ func TestParseReady(t *testing.T) {
 // mount, or both.
 func TestMountResume(t *testing.T) {
 	errMount := errors.New("mount_nfs: permission denied")
+	const moved = "the server for k serves /elsewhere, not "
 	for _, tc := range []struct {
-		name       string
-		reply      http.HandlerFunc
+		name string
+		// status is what the share's server reports; its Mountpoint
+		// defaults to the share's own.
+		status     *server.Status
+		broken     bool // a control socket that answers with errors
 		mounted    bool
 		mountErr   error
 		wantOut    func(m *config.Mount) string
@@ -61,18 +64,18 @@ func TestMountResume(t *testing.T) {
 	}{
 		{
 			name:    "already mounted",
-			reply:   statusReply(server.Status{Port: 2049}),
+			status:  &server.Status{Port: 2049},
 			mounted: true,
 			wantOut: func(m *config.Mount) string { return "k is already mounted at " + m.Mountpoint + "\n" },
 		},
 		{
 			name:    "stopping",
-			reply:   statusReply(server.Status{Port: 2049, Stopping: true}),
+			status:  &server.Status{Port: 2049, Stopping: true},
 			wantErr: "k is stopping; wait for it to finish (davdrive status k)",
 		},
 		{
 			name:       "server outlived its mount",
-			reply:      statusReply(server.Status{Port: 4321}),
+			status:     &server.Status{Port: 4321},
 			mountPorts: []int{4321},
 			wantOut: func(m *config.Mount) string {
 				return "Mounted k at " + m.Mountpoint + " (log: " + m.LogPath() + ")\n"
@@ -80,10 +83,21 @@ func TestMountResume(t *testing.T) {
 		},
 		{
 			name:       "server outlived its mount, mounting fails",
-			reply:      statusReply(server.Status{Port: 4321}),
+			status:     &server.Status{Port: 4321},
 			mountErr:   errMount,
 			mountPorts: []int{4321},
 			wantErr:    errMount.Error(),
+		},
+		{
+			name:    "server serves another mountpoint",
+			status:  &server.Status{Port: 4321, Mountpoint: "/elsewhere"},
+			wantErr: moved,
+		},
+		{
+			name:    "server serves another mountpoint, this one mounted",
+			status:  &server.Status{Port: 4321, Mountpoint: "/elsewhere"},
+			mounted: true,
+			wantErr: moved,
 		},
 		{
 			name:    "stale mount refused",
@@ -92,15 +106,22 @@ func TestMountResume(t *testing.T) {
 		},
 		{
 			name:    "server not answering refused",
-			reply:   brokenReply,
+			broken:  true,
 			wantErr: "the server for k does not answer (status request: 500 Internal Server Error)",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newEnv(t)
 			m := e.mount(t, "k")
-			if tc.reply != nil {
-				serveControl(t, m.SocketPath(), tc.reply)
+			if tc.status != nil {
+				st := *tc.status
+				if st.Mountpoint == "" {
+					st.Mountpoint = m.Mountpoint
+				}
+				serveControl(t, m.SocketPath(), statusReply(st))
+			}
+			if tc.broken {
+				serveControl(t, m.SocketPath(), brokenReply)
 			}
 			if tc.mounted {
 				e.mounts.set(m.Mountpoint)

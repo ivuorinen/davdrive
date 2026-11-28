@@ -101,6 +101,8 @@ func resume(m *config.Mount, s mountState) (handled bool, err error) {
 		return true, notAnsweringError(m, s.queryErr)
 	case st != nil && st.Stopping:
 		return true, fmt.Errorf("%s is stopping; wait for it to finish (davdrive status %s)", m.Name, m.Name)
+	case st != nil && st.Mountpoint != m.Mountpoint:
+		return true, movedError(m, st)
 	case st != nil && s.mounted:
 		fmt.Printf("%s is already mounted at %s\n", m.Name, m.Mountpoint)
 
@@ -114,6 +116,15 @@ func resume(m *config.Mount, s mountState) (handled bool, err error) {
 	}
 
 	return false, nil
+}
+
+// movedError refuses to reuse a server started for another mountpoint,
+// after the config's mountpoint was edited: a second mount would be one
+// the server never unmounts, left hard-mounted with no server once it
+// stops. Unmounting stops that server, which unmounts its own mountpoint.
+func movedError(m *config.Mount, st *server.Status) error {
+	return fmt.Errorf("the server for %s serves %s, not %s; unmount it first: davdrive unmount %s",
+		m.Name, st.Mountpoint, m.Mountpoint, m.Name)
 }
 
 func attach(m *config.Mount, port int) error {

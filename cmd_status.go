@@ -74,6 +74,9 @@ func printStatus(w io.Writer, m *config.Mount, s mountState) {
 		return
 	case st.Stopping:
 		_, _ = fmt.Fprintf(w, "%s: stopping, finishing uploads\n", m.Name)
+	case st.Mountpoint != m.Mountpoint:
+		_, _ = fmt.Fprintf(w, "%s: its server serves %s, not %s\n"+
+			"  fix:     davdrive unmount %s, then davdrive mount %s\n", m.Name, st.Mountpoint, m.Mountpoint, m.Name, m.Name)
 	case s.mounted:
 		_, _ = fmt.Fprintf(w, "%s: mounted at %s\n", m.Name, m.Mountpoint)
 	default:
