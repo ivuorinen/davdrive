@@ -83,7 +83,9 @@ vfs_write_back = "30s"   # wait longer before uploading: rapid saves become fewe
 ```
 
 The password comes from `$DAVDRIVE_PASSWORD` first, then `password_command`, then a prompt when run in a
-terminal. It reaches the background server through a pipe, never through arguments or the environment.
+terminal. It reaches the background server through a pipe, never through arguments or the environment. It must be
+one line: a `password_command` that prints more (a `pass` entry with extra lines, say) is refused, so print only
+the first line (`pass show kdrive | head -n 1`).
 
 `url` must use `https://`. `http://` is accepted only for a server on this machine (`localhost`, `127.0.0.1`,
 `::1`), because Basic auth over http sends the password in cleartext. `mountpoint` must be absolute or start with

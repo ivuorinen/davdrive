@@ -235,6 +235,18 @@ func TestPassword(t *testing.T) {
 		{name: "command reads stdin", command: "head -n 1", stdin: "typed\n", want: "typed"},
 		{name: "command fails", command: "exit 3", wantErr: "password_command: exit status 3"},
 		{name: "command prints nothing", command: "true", wantErr: "password_command printed nothing"},
+		{
+			name: "command prints several lines", command: `printf 'secret\nlogin: me\n'`,
+			wantErr: "password_command printed more than one line; make it print only the password",
+		},
+		{
+			name: "environment value with a line break", env: new("secret\nmore"),
+			wantErr: EnvPassword + " contains a line break; set it to the password alone",
+		},
+		{
+			name: "environment value with a carriage return", env: new("secret\r"),
+			wantErr: EnvPassword + " contains a line break; set it to the password alone",
+		},
 		{name: "no terminal", wantErr: "no password for k: set password_command or " + EnvPassword},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -262,12 +262,20 @@ func (m *Mount) LogPath() string { return filepath.Join(StateDir(), m.Name+".log
 func (m *Mount) LockPath() string { return filepath.Join(StateDir(), m.Name+".lock") }
 
 // Password resolves the WebDAV password: $DAVDRIVE_PASSWORD, then
-// password_command, then a prompt when stdin is a terminal.
+// password_command, then a prompt when stdin is a terminal. A password
+// with a line break is refused, as Basic auth cannot carry one (RFC 7617
+// forbids control characters), and the background daemon receives the
+// password as one line on stdin: it would authenticate with the first line
+// while mount -f sent all of it.
 func (m *Mount) Password(ctx context.Context) (string, error) {
 	if m.User == "" {
 		return "", nil
 	}
 	if pw, ok := os.LookupEnv(EnvPassword); ok {
+		if strings.ContainsAny(pw, "\r\n") {
+			return "", fmt.Errorf("%s contains a line break; set it to the password alone", EnvPassword)
+		}
+
 		return pw, nil
 	}
 	if m.PasswordCommand != "" {
@@ -282,8 +290,11 @@ func (m *Mount) Password(ctx context.Context) (string, error) {
 			return "", fmt.Errorf("password_command: %w", err)
 		}
 		pw := strings.TrimRight(string(out), "\r\n")
-		if pw == "" {
+		switch {
+		case pw == "":
 			return "", errors.New("password_command printed nothing")
+		case strings.ContainsAny(pw, "\r\n"):
+			return "", errors.New("password_command printed more than one line; make it print only the password")
 		}
 
 		return pw, nil
