@@ -1,0 +1,92 @@
+--- a/file.go
++++ b/file.go
+@@ -206,7 +206,11 @@
+ 	} else if errors.Is(err, os.ErrPermission) {
+ 		return &NFSStatusError{NFSStatusAccess, os.ErrPermission}
+ 	} else if err != nil {
+-		return nil
++		// Any other failure leaves the attributes unset, so the call
++		// fails: answering success would tell the client a truncate or
++		// chmod happened that did not. (Changed for davdrive; see
++		// ../go-nfs-UPSTREAM.md.)
++		return &NFSStatusError{NFSStatusIO, err}
+ 	}
+ 	curr := ToFileAttribute(curOS, file)
+ 
+--- a/nfs4_test.go
++++ b/nfs4_test.go
+@@ -6,7 +6,9 @@
+ 	"fmt"
+ 	"io"
+ 	"net"
++	"os"
+ 	"strings"
++	"syscall"
+ 	"testing"
+ 
+ 	"github.com/go-git/go-billy/v5"
+@@ -329,6 +331,64 @@
+ 	}
+ }
+ 
++// nfs4LstatEIOFS fails every Lstat of name with EIO, as a network
++// filesystem does when it cannot reach its backend.
++type nfs4LstatEIOFS struct {
++	billy.Filesystem
++	name string
++}
++
++func (f nfs4LstatEIOFS) Lstat(name string) (os.FileInfo, error) {
++	if strings.TrimPrefix(name, "/") == f.name {
++		return nil, &os.PathError{Op: "lstat", Path: name, Err: syscall.EIO}
++	}
++	return f.Filesystem.Lstat(name)
++}
++
++// A SETATTR whose file cannot be statted changes nothing and must say so.
++// Apply used to swallow every Lstat error but NOENT and ACCESS and report
++// success, so a truncate during a backend outage answered OK and the
++// client cached a size the file never had.
++func TestNFSv4SetAttrFailsWhenLstatFails(t *testing.T) {
++	mem := memfs.New()
++	f, err := mem.Create("f")
++	if err != nil {
++		t.Fatal(err)
++	}
++	if _, err := f.Write([]byte("0123456789")); err != nil {
++		t.Fatal(err)
++	}
++	_ = f.Close()
++	fs := nfs4LstatEIOFS{Filesystem: mem, name: "f"}
++	handler := newNFSv4TestHandler(fs)
++	srv := &Server{Handler: handler, ID: [8]byte{1, 2, 3, 4, 5, 6, 7, 8}}
++
++	size := uint64(0)
++	if err := (&SetFileAttributes{SetSize: &size}).Apply(handler.Change(fs), fs, "f"); err == nil {
++		t.Fatal("Apply returned nil although Lstat failed")
++	}
++
++	var vals bytes.Buffer
++	if err := xdr.Write(&vals, uint64(0)); err != nil {
++		t.Fatal(err)
++	}
++	args := nfs4SetAttrArgs{Attrs: nfs4FAttr{Mask: nfs4BitmapOf(nfs4AttrSize), Vals: vals.Bytes()}}
++	fh := handler.ToHandle(fs, []string{"f"})
++	status, resp := nfs4RunCompound(t, srv, handler, nfs4TestOp{nfs4OpPutFH, nfs4PutFHArgs{Handle: fh}}, nfs4TestOp{nfs4OpSetAttr, args})
++	if status != nfs4ErrIO {
++		t.Fatalf("status = %d, want IO", status)
++	}
++	nfs4ExpectOp(t, resp, nfs4OpPutFH, nfs4OK, nil)
++	var set nfs4Bitmap
++	nfs4ExpectOp(t, resp, nfs4OpSetAttr, nfs4ErrIO, &set)
++	if len(set) != 0 {
++		t.Fatalf("attrsset = %v, want empty", set)
++	}
++	if info, err := mem.Stat("f"); err != nil || info.Size() != 10 {
++		t.Fatalf("f after the failed SETATTR: %v, %v; want 10 bytes", info, err)
++	}
++}
++
+ func TestNFSv4LockThroughCompound(t *testing.T) {
+ 	srv, handler, _ := newNFS4TestServer(t)
+ 	unchecked := &nfs4CreateHow{Mode: nfs4CreateUnchecked}

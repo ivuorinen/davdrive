@@ -2,11 +2,11 @@
 
 `third_party/go-nfs` is [willscott/go-nfs](https://github.com/willscott/go-nfs) at commit
 `19d471546678bc0ab58ac2de14b043228a4d2468` (master, 2026-11-24, untagged: NFSv4 support is not in a release yet)
-with the six patches below applied; the patch files sit in that directory too. Tests, examples, CI files,
+with the seven patches below applied; the patch files sit in that directory too. Tests, examples, CI files,
 upstream's own docs and the unused `helpers/memfs` package are left out. `go.mod` at the repository root points
 there with a `replace` directive.
 
-Delete `third_party/go-nfs`, this file and the `replace` once upstream releases a version with all six fixes, then
+Delete `third_party/go-nfs`, this file and the `replace` once upstream releases a version with all seven fixes, then
 require that version.
 
 ## Updating to a newer upstream commit
@@ -22,7 +22,8 @@ rm -rf third_party/go-nfs/helpers/memfs
 git apply --directory=third_party/go-nfs --exclude='*_test.go' \
   third_party/go-nfs/hidden-system-attrs.patch third_party/go-nfs/rpc-auth.patch \
   third_party/go-nfs/accept-retry.patch third_party/go-nfs/create-exists.patch \
-  third_party/go-nfs/rename-handles.patch third_party/go-nfs/rename-locks.patch
+  third_party/go-nfs/rename-handles.patch third_party/go-nfs/rename-locks.patch \
+  third_party/go-nfs/setattr-stat-error.patch
 (cd third_party/go-nfs && go mod tidy)
 ```
 
@@ -177,3 +178,20 @@ Upstream pull request text:
 > `RENAME`s call them after a successful rename. They move the state of the entry and of everything below it,
 > and drop the locks of a replaced target. `RenamePath` is a new interface method, so out-of-tree lockers need
 > it. New tests cover the locker, the state manager and the compound above; `go test ./...` passes.
+
+## `setattr-stat-error.patch`: fail SETATTR when the file cannot be statted
+
+`SetFileAttributes.Apply`, behind NFSv3 and NFSv4 `SETATTR`, NFSv4 `OPEN`-create and the NFSv3 creates, returned
+nil when `Lstat` failed with anything but not-exist or permission, without changing anything. During a backend
+outage a truncate, `chmod` or `touch` answered success and did nothing; a client that truncates and rewrites a
+file cached the short size and later found the old tail behind the new bytes. The patch returns the error as
+`NFS3ERR_IO`, which NFSv4 answers as `NFS4ERR_IO`.
+
+Upstream pull request text:
+
+> **file: report a failed Lstat in SetFileAttributes.Apply**
+>
+> `Apply` returns nil when `Lstat` fails with an error other than `ErrNotExist` or `ErrPermission`, so `SETATTR`
+> reports success, echoes the requested mask as `attrsset`, and sets nothing. With a filesystem whose `Lstat`
+> fails with `EIO`, a `SETATTR` of size 0 on a 10-byte file answered `NFS4_OK` and left 10 bytes. This returns the
+> error as `NFSStatusIO`; the new test sees `NFS4ERR_IO` with an empty `attrsset`. `go test ./...` passes.

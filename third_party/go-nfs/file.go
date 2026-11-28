@@ -206,7 +206,11 @@ func (s *SetFileAttributes) Apply(changer billy.Change, fs billy.Filesystem, fil
 	} else if errors.Is(err, os.ErrPermission) {
 		return &NFSStatusError{NFSStatusAccess, os.ErrPermission}
 	} else if err != nil {
-		return nil
+		// Any other failure leaves the attributes unset, so the call
+		// fails: answering success would tell the client a truncate or
+		// chmod happened that did not. (Changed for davdrive; see
+		// ../go-nfs-UPSTREAM.md.)
+		return &NFSStatusError{NFSStatusIO, err}
 	}
 	curr := ToFileAttribute(curOS, file)
 
