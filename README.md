@@ -97,8 +97,8 @@ can come from the environment. A leftover `RCLONE_READ_ONLY=true`, for example, 
 Bandwidth limits (`RCLONE_BWLIMIT`) do nothing: rclone starts its limiter in its own command, which `davdrive`
 does not run.
 
-Several `[mounts.<name>]` tables may be defined. Commands take the name as an argument, which can be left out when
-only one mount is configured.
+Several `[mounts.<name>]` tables may be defined, each with a mountpoint of its own, not inside another's. Commands
+take the name as an argument, which can be left out when only one mount is configured.
 
 ## Use
 

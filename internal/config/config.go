@@ -129,6 +129,9 @@ func Load(path string) (*Config, error) {
 			return nil, fmt.Errorf("%s: mounts.%s: %w", path, name, err)
 		}
 	}
+	if err := cfg.checkMountpoints(); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
 
 	return cfg, nil
 }
@@ -215,6 +218,38 @@ func (c *Config) Mount(name string) (*Mount, error) {
 	default:
 		return nil, fmt.Errorf("several mounts configured, name one of: %s", strings.Join(c.Names(), ", "))
 	}
+}
+
+// checkMountpoints refuses two mounts on one mountpoint, or one inside
+// another's. Each command decides whether a share is mounted by its
+// mountpoint alone, so a share sharing another's mountpoint would look like
+// a stale mount of its own, and the advice to clear it, unmount --force,
+// would tear down the other share. A mountpoint inside another share would
+// be created on that share's server.
+func (c *Config) checkMountpoints() error {
+	names := c.Names()
+	for i, a := range names {
+		for _, b := range names[i+1:] {
+			mpA, mpB := c.Mounts[a].Mountpoint, c.Mounts[b].Mountpoint
+			switch {
+			case mpA == mpB:
+				return fmt.Errorf("mounts.%s and mounts.%s use the same mountpoint %s", a, b, mpA)
+			case within(mpB, mpA):
+				return fmt.Errorf("mounts.%s mountpoint %s is inside mounts.%s mountpoint %s", b, mpB, a, mpA)
+			case within(mpA, mpB):
+				return fmt.Errorf("mounts.%s mountpoint %s is inside mounts.%s mountpoint %s", a, mpA, b, mpB)
+			}
+		}
+	}
+
+	return nil
+}
+
+// within reports whether the clean absolute path p lies below dir.
+func within(p, dir string) bool {
+	rel, err := filepath.Rel(dir, p)
+
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // SocketPath is the daemon's control socket.

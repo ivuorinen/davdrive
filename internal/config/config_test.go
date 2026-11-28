@@ -42,6 +42,19 @@ func TestLoadValidation(t *testing.T) {
 		{"bad name", mountTOML(`"a b"`, https, "/mnt/k"), "name may contain only"},
 		{"relative mountpoint", mountTOML("k", https, "kDrive"), "must be absolute"},
 		{"missing mountpoint", "[mounts.k]\nurl = \"" + https + "\"\n", "mountpoint is required"},
+		{
+			"shared mountpoint", mountTOML("a", https, "~/kDrive") + mountTOML("b", https, "~/kDrive/"),
+			"mounts.a and mounts.b use the same mountpoint " + filepath.Join(home, "kDrive"),
+		},
+		{
+			"mountpoint inside another", mountTOML("a", https, "/mnt/k/sub") + mountTOML("b", https, "/mnt/k"),
+			"mounts.a mountpoint /mnt/k/sub is inside mounts.b mountpoint /mnt/k",
+		},
+		{
+			"mountpoint containing another", mountTOML("a", https, "/mnt/k") + mountTOML("b", https, "/mnt/k/sub"),
+			"mounts.b mountpoint /mnt/k/sub is inside mounts.a mountpoint /mnt/k",
+		},
+		{"sibling mountpoints", mountTOML("a", https, "/mnt/k") + mountTOML("b", https, "/mnt/k2"), ""},
 	} {
 		_, err := Load(writeConfig(t, tc.body))
 		switch {
