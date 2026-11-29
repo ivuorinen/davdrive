@@ -35,6 +35,8 @@ in that order, before copying; there `git apply` without `--exclude` adds the pa
 `go mod tidy` drops the requirements of what the copy leaves out: `github.com/willscott/memphis`, which only
 `example/osview` imports, its five indirect modules, and the `go.sum` lines of test-only modules. So `go.mod` and
 `go.sum` differ from upstream's on purpose, and a rebuild recreates the difference; do not edit them by hand.
+Renovate leaves the whole directory alone for that reason (a `packageRules` entry in `renovate.json`); the root
+`go.mod` decides the dependency versions the build uses.
 
 Each modified file carries a `(Changed for davdrive; see ../go-nfs-UPSTREAM.md.)` comment (`../../` from
 `helpers/`), as the Apache-2.0 licence requires. Leave those lines out of upstream pull requests.

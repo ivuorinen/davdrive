@@ -2,5 +2,19 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "local>ivuorinen/renovate-config"
+  ],
+  "packageRules": [
+    {
+      "description": [
+        "third_party/go-nfs is upstream go-nfs plus patches, rebuilt as third_party/go-nfs-UPSTREAM.md ",
+        "describes; its go.mod and go.sum are what that rebuild's go mod tidy writes, so an update there ",
+        "would be undone by the next rebuild. The root go.mod decides the versions the build uses. A rule ",
+        "rather than ignorePaths, which is not mergeable and would replace the preset's list."
+      ],
+      "matchFileNames": [
+        "third_party/**"
+      ],
+      "enabled": false
+    }
   ]
 }
