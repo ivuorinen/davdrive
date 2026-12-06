@@ -276,6 +276,23 @@ func TestConfigNewCheck(t *testing.T) {
 	}
 }
 
+// TestConfigCheckWithoutCommand offers no password_command check for a
+// user without one: the check would test $DAVDRIVE_PASSWORD or a prompt
+// instead, and report the result as the command's.
+func TestConfigCheckWithoutCommand(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(config.EnvPassword, "secret")
+	path := filepath.Join(t.TempDir(), "config.toml")
+	mp := filepath.Join(t.TempDir(), "k")
+	out, err := runWizard(t, path, lines("n", "3", "https://dav.example", "k", "me", "-", mp, "", "s", "d", "q"))
+	if err != nil {
+		t.Fatalf("%v:\n%s", err, out)
+	}
+	if strings.Contains(out, "password_command only") || !strings.Contains(out, "c) Check the connection") {
+		t.Errorf("the checks offered a password_command that is not set:\n%s", out)
+	}
+}
+
 // TestConfigCheckCommandWithEnv picks the password_command check while
 // $DAVDRIVE_PASSWORD is set: Password returns the variable and never runs
 // the command, so the check says the command was not run instead of

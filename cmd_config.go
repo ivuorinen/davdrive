@@ -724,14 +724,15 @@ func (w *wizard) askFields(ctx context.Context, m *config.Mount) error {
 }
 
 // check offers to run password_command and connect to the share, and
-// reports the outcome; a failure does not stop the save.
+// reports the outcome; a failure does not stop the save. The
+// password_command checks are offered only for a user with a command.
 func (w *wizard) check(ctx context.Context, m *config.Mount) error {
 	options := []option{
 		{'c', "Check password_command and the connection"},
 		{'p', "Check password_command only"},
 		{'s', "Skip the checks"},
 	}
-	if m.User == "" {
+	if m.User == "" || m.PasswordCommand == "" {
 		options = []option{{'c', "Check the connection"}, {'s', "Skip the checks"}}
 	}
 	key, err := w.p.choose(options, 'c')
@@ -759,7 +760,7 @@ func (w *wizard) check(ctx context.Context, m *config.Mount) error {
 // set the check says the command was not run rather than report a
 // password the command did not give.
 func (w *wizard) checkPassword(ctx context.Context, m *config.Mount, commandOnly bool) (string, bool) {
-	if _, set := os.LookupEnv(config.EnvPassword); set && commandOnly && m.PasswordCommand != "" {
+	if _, set := os.LookupEnv(config.EnvPassword); set && commandOnly {
 		_, _ = fmt.Fprintf(w.out, "  password_command: not run, since $%s is set and comes first\n",
 			config.EnvPassword)
 
