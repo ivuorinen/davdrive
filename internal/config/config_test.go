@@ -199,20 +199,46 @@ func TestLoadErrors(t *testing.T) {
 	}
 }
 
+// TestMountpointHome checks that a mountpoint at the home directory or
+// above it is refused: while mounted, the share would hide every file
+// below it.
 func TestMountpointHome(t *testing.T) {
-	home := t.TempDir()
+	root := t.TempDir()
+	home := filepath.Join(root, "home", "me")
 	t.Setenv("HOME", home)
-	cfg, err := Load(writeConfig(t, mountTOML("k", testURL, "~")))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := cfg.Mounts["k"].Mountpoint; got != home {
-		t.Errorf("mountpoint ~ = %q, want %q", got, home)
+	for _, tc := range []struct {
+		mountpoint string
+		refused    bool
+	}{
+		{"~", true},
+		{"~/", true},
+		{home, true},
+		{home + "/", true},
+		{filepath.Join(root, "home"), true},
+		{"/", true},
+		{"~/kDrive", false},
+		{filepath.Join(root, "home", "other"), false},
+		{"/tmp/x", false},
+		{"/srv/kdrive", false},
+	} {
+		_, err := Load(writeConfig(t, mountTOML("k", testURL, tc.mountpoint)))
+		switch {
+		case tc.refused && (err == nil || !strings.Contains(err.Error(), "would cover")):
+			t.Errorf("mountpoint %q: error = %v, want it refused", tc.mountpoint, err)
+		case !tc.refused && err != nil:
+			t.Errorf("mountpoint %q: unexpected error %v", tc.mountpoint, err)
+		}
 	}
 
 	t.Setenv("HOME", "")
 	if _, err := Load(writeConfig(t, mountTOML("k", testURL, "~/kDrive"))); err == nil {
 		t.Error("a ~/ mountpoint loaded with no home directory")
+	}
+	if _, err := Load(writeConfig(t, mountTOML("k", testURL, "/"))); err == nil {
+		t.Error("mountpoint / loaded with no home directory")
+	}
+	if _, err := Load(writeConfig(t, mountTOML("k", testURL, "/mnt/k"))); err != nil {
+		t.Errorf("mountpoint /mnt/k with no home directory: %v", err)
 	}
 }
 

@@ -190,8 +190,32 @@ func resolveMountpoint(p string) (string, error) {
 	if !filepath.IsAbs(mp) {
 		return "", fmt.Errorf("mountpoint %q must be absolute or start with ~/", p)
 	}
+	mp = filepath.Clean(mp)
+	if err := refuseHome(mp); err != nil {
+		return "", err
+	}
 
-	return filepath.Clean(mp), nil
+	return mp, nil
+}
+
+// refuseHome fails for a mountpoint at the home directory or above it, /
+// included: while mounted, the share would hide every file below it. With
+// no home directory known, only / is refused.
+func refuseHome(mp string) error {
+	if mp == string(filepath.Separator) {
+		return errors.New("mountpoint / would cover every file; use a directory such as ~/kDrive")
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		home = filepath.Clean(home)
+		if mp == home || within(home, mp) {
+			return fmt.Errorf(
+				"mountpoint %s would cover the home directory %s; use a directory inside it, such as ~/kDrive",
+				mp, home,
+			)
+		}
+	}
+
+	return nil
 }
 
 func isLoopback(host string) bool {
