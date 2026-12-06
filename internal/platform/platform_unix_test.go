@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -102,6 +103,47 @@ func TestDetachAttr(t *testing.T) {
 	if sid != cmd.Process.Pid {
 		t.Errorf("child session = %d, want its own (%d)", sid, cmd.Process.Pid)
 	}
+}
+
+// trickyNames are values a user name or service may hold that /bin/sh
+// would otherwise split, expand or run.
+var trickyNames = []string{"you@example.com", "o'brien", "a b", "$HOME", "`id`", "", "-n", `back\slash`}
+
+// TestShellQuote runs each quoted value through /bin/sh, as
+// password_command is run, and expects the value back unchanged.
+func TestShellQuote(t *testing.T) {
+	for _, s := range trickyNames {
+		//nolint:gosec // G204: runs the value through /bin/sh, as password_command is run
+		out, err := exec.Command("/bin/sh", "-c", "printf %s "+shellQuote(s)).Output()
+		if err != nil || string(out) != s {
+			t.Errorf("sh got %q, %v for shellQuote(%q) = %s", out, err, s, shellQuote(s))
+		}
+	}
+	if got := shellQuote("davdrive-kdrive"); got != "davdrive-kdrive" {
+		t.Errorf("shellQuote of a plain word = %s, want it unquoted", got)
+	}
+}
+
+// argvOf runs cmdline through /bin/sh with stand-ins for security and
+// secret-tool first on PATH, and returns the arguments the tool received.
+func argvOf(t *testing.T, cmdline string) []string {
+	t.Helper()
+	bin := t.TempDir()
+	script := []byte("#!/bin/sh\nfor a; do printf '%s\\n' \"$a\"; done\n")
+	for _, tool := range []string{"security", "secret-tool"} {
+		//nolint:gosec // G306: the stand-in must be executable
+		if err := os.WriteFile(filepath.Join(bin, tool), script, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command("/bin/sh", "-c", cmdline) //nolint:gosec // G204: run as password_command is run
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("%s: %v", cmdline, err)
+	}
+
+	return strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
 }
 
 func TestIsMounted(t *testing.T) {

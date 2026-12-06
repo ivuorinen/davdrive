@@ -8,6 +8,25 @@ import (
 	"testing"
 )
 
+// TestPasswordCommands runs the suggested commands as password_command is
+// run, through /bin/sh, and checks that secret-tool receives the service
+// and the account as single arguments, whatever the account holds.
+func TestPasswordCommands(t *testing.T) {
+	for _, account := range trickyNames {
+		lookup, store := PasswordCommands("davdrive-k", account)
+		if got, want := argvOf(t, lookup), []string{
+			"lookup", "service", "davdrive-k", "account", account,
+		}; !slices.Equal(got, want) {
+			t.Errorf("lookup for %q ran secret-tool %q, want %q", account, got, want)
+		}
+		if got, want := argvOf(t, store), []string{
+			"store", "--label=davdrive-k", "service", "davdrive-k", "account", account,
+		}; !slices.Equal(got, want) {
+			t.Errorf("store for %q ran secret-tool %q, want %q", account, got, want)
+		}
+	}
+}
+
 // A mountpoint whose parent does not exist makes each tool fail at once,
 // before mount contacts a server or umount touches a mount.
 const missingMountpoint = "/nonexistent-davdrive-parent/kDrive"

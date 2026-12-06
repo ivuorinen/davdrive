@@ -24,6 +24,17 @@ func Mount(port int, mountpoint string, options []string) error {
 	return run(argv[0], argv[1:]...)
 }
 
+// PasswordCommands returns a password_command that prints the password
+// kept for service and account in the Secret Service keyring (GNOME
+// Keyring, KWallet), and the command that stores it there. secret-tool
+// prompts for the password, so it never appears in a command line.
+func PasswordCommands(service, account string) (lookup, store string) {
+	s, a := shellQuote(service), shellQuote(account)
+
+	return "secret-tool lookup service " + s + " account " + a,
+		"secret-tool store --label=" + s + " service " + s + " account " + a
+}
+
 func hasMountNFS() bool {
 	for _, p := range []string{"/sbin/mount.nfs", "/usr/sbin/mount.nfs"} {
 		if _, err := os.Stat(p); err == nil {

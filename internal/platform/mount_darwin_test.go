@@ -1,9 +1,30 @@
 package platform
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
+
+// TestPasswordCommands runs the suggested commands as password_command is
+// run, through /bin/sh, and checks that security receives the service and
+// the account as single arguments, whatever the account holds. -w last
+// makes add-generic-password prompt for the password.
+func TestPasswordCommands(t *testing.T) {
+	for _, account := range trickyNames {
+		lookup, store := PasswordCommands("davdrive-k", account)
+		if got, want := argvOf(t, lookup), []string{
+			"find-generic-password", "-s", "davdrive-k", "-a", account, "-w",
+		}; !slices.Equal(got, want) {
+			t.Errorf("lookup for %q ran security %q, want %q", account, got, want)
+		}
+		if got, want := argvOf(t, store), []string{
+			"add-generic-password", "-U", "-s", "davdrive-k", "-a", account, "-w",
+		}; !slices.Equal(got, want) {
+			t.Errorf("store for %q ran security %q, want %q", account, got, want)
+		}
+	}
+}
 
 // A mountpoint whose parent does not exist makes each tool fail at once,
 // before mount_nfs contacts a server or umount touches a mount.
