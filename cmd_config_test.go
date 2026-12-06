@@ -455,6 +455,28 @@ func TestConfigSaveNeedsAnswer(t *testing.T) {
 	}
 }
 
+// TestConfigMountpointSymlink refuses a symlink as the mountpoint, which
+// mount would refuse: the mount table records the target, not the link.
+func TestConfigMountpointSymlink(t *testing.T) {
+	path, _ := editFile(t)
+	target := t.TempDir()
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	before := readTestFile(t, path)
+	out, err := runWizard(t, path, lines("e", "", "", "", "", link, "", "", "q"))
+	if err != nil {
+		t.Fatalf("%v:\n%s", err, out)
+	}
+	if want := "is a symlink; set mountpoint to its target"; !strings.Contains(out, want) {
+		t.Errorf("output lacks %q:\n%s", want, out)
+	}
+	if got := readTestFile(t, path); got != before {
+		t.Errorf("the file changed:\n%s", got)
+	}
+}
+
 // TestConfigEditMoveMounted refuses a new mountpoint for a mounted share,
 // at the question and again at the save, since the share may be mounted
 // while the summary waits: unmount looks only at the configured

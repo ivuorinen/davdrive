@@ -464,8 +464,8 @@ func (w *wizard) askMountpoint(ctx context.Context, m *config.Mount, def string)
 
 // checkMountpoint validates mp as m's mountpoint within the config, then
 // refuses to move a share in use, refuses a mountpoint something is
-// mounted on, and asks before hiding files. The mount table is read
-// first: listing a dead mount would hang.
+// mounted on or a symlink, as mount does, and asks before hiding files.
+// The mount table is read first: examining a dead mount would hang.
 func (w *wizard) checkMountpoint(ctx context.Context, m *config.Mount, mp string) error {
 	candidate := *m
 	candidate.Mountpoint = mp
@@ -485,6 +485,9 @@ func (w *wizard) checkMountpoint(ctx context.Context, m *config.Mount, mp string
 	}
 	if mounted {
 		return fmt.Errorf("something is mounted on %s already", resolved)
+	}
+	if err := refuseSymlink(resolved); err != nil {
+		return err
 	}
 
 	return w.confirmHidden(resolved)
