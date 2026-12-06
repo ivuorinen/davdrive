@@ -306,7 +306,7 @@ func (w *wizard) add(ctx context.Context) error {
 	if err := w.askAccount(m, defUser); err != nil {
 		return err
 	}
-	if err := w.askMountpoint(m, "~/"+m.Name); err != nil {
+	if err := w.askMountpoint(ctx, m, "~/"+m.Name); err != nil {
 		return err
 	}
 	if err := w.askAdvanced(ctx, m); err != nil {
@@ -452,8 +452,8 @@ func noneIfDash(s string) string {
 	return s
 }
 
-func (w *wizard) askMountpoint(m *config.Mount, def string) error {
-	mp, err := w.p.ask("Mountpoint", def, func(s string) error { return w.checkMountpoint(m, s) })
+func (w *wizard) askMountpoint(ctx context.Context, m *config.Mount, def string) error {
+	mp, err := w.p.ask("Mountpoint", def, func(s string) error { return w.checkMountpoint(ctx, m, s) })
 	if err != nil {
 		return err
 	}
@@ -463,9 +463,10 @@ func (w *wizard) askMountpoint(m *config.Mount, def string) error {
 }
 
 // checkMountpoint validates mp as m's mountpoint within the config, then
-// refuses one something is mounted on and asks before hiding files. The
-// mount table is read first: listing a dead mount would hang.
-func (w *wizard) checkMountpoint(m *config.Mount, mp string) error {
+// refuses to move a share in use, refuses a mountpoint something is
+// mounted on, and asks before hiding files. The mount table is read
+// first: listing a dead mount would hang.
+func (w *wizard) checkMountpoint(ctx context.Context, m *config.Mount, mp string) error {
 	candidate := *m
 	candidate.Mountpoint = mp
 	resolved, err := w.resolve(&candidate)
@@ -474,6 +475,9 @@ func (w *wizard) checkMountpoint(m *config.Mount, mp string) error {
 	}
 	if old, ok := w.parsed.Mounts[m.Name]; ok && old.Mountpoint == resolved {
 		return nil
+	}
+	if err := w.checkMove(ctx, m.Name, resolved); err != nil {
+		return err
 	}
 	mounted, err := isMounted(platform.Canonical(resolved))
 	if err != nil {
@@ -633,6 +637,16 @@ func (w *wizard) finish(ctx context.Context, m *config.Mount) (bool, error) {
 		}
 		switch key {
 		case 's':
+			// Checked again: the share may have been mounted while the
+			// questions waited.
+			resolved, err := w.resolve(m)
+			if err != nil {
+				return false, err
+			}
+			if err := w.checkMove(ctx, m.Name, resolved); err != nil {
+				return false, err
+			}
+
 			return true, w.commit(with(w.raw, m.Name, m))
 		case 'd':
 			_, _ = fmt.Fprintln(w.out, "Discarded.")
@@ -643,6 +657,23 @@ func (w *wizard) finish(ctx context.Context, m *config.Mount) (bool, error) {
 			return false, err
 		}
 	}
+}
+
+// checkMove refuses to give mount name the resolved mountpoint while the
+// share is in use at its current one. unmount and inUse look only at the
+// configured mountpoint: once the new one is saved, a share left mounted
+// at the old one by a server that died could no longer be cleared with
+// unmount --force. A new mount, or an unchanged mountpoint, passes.
+func (w *wizard) checkMove(ctx context.Context, name, mountpoint string) error {
+	old, ok := w.parsed.Mounts[name]
+	if !ok || old.Mountpoint == mountpoint {
+		return nil
+	}
+	if err := inUse(ctx, old); err != nil {
+		return fmt.Errorf("%w, before changing its mountpoint", err)
+	}
+
+	return nil
 }
 
 // rewriteNotice says, before a save, that a file not in the wizard's own
@@ -664,7 +695,7 @@ func (w *wizard) askFields(ctx context.Context, m *config.Mount) error {
 	if err := w.askAccount(m, ""); err != nil {
 		return err
 	}
-	if err := w.askMountpoint(m, m.Mountpoint); err != nil {
+	if err := w.askMountpoint(ctx, m, m.Mountpoint); err != nil {
 		return err
 	}
 

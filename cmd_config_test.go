@@ -455,6 +455,49 @@ func TestConfigSaveNeedsAnswer(t *testing.T) {
 	}
 }
 
+// TestConfigEditMoveMounted refuses a new mountpoint for a mounted share,
+// at the question and again at the save, since the share may be mounted
+// while the summary waits: unmount looks only at the configured
+// mountpoint, so a share left at the old one by a server that died could
+// no longer be cleared.
+func TestConfigEditMoveMounted(t *testing.T) {
+	const want = "run davdrive unmount --force k first, before changing its mountpoint"
+	t.Run("at the question", func(t *testing.T) {
+		path, mp := editFile(t)
+		installFakeMounts(t).set(mp)
+		before := readTestFile(t, path)
+		out, err := runWizard(t, path, lines("e", "", "", "", "", mp+"2", "", "", "q"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, want) || !strings.Contains(out, "No changes.") {
+			t.Errorf("the new mountpoint was not refused, the old one kept:\n%s", out)
+		}
+		if got := readTestFile(t, path); got != before {
+			t.Errorf("the file changed:\n%s", got)
+		}
+	})
+	t.Run("at the save", func(t *testing.T) {
+		path, mp := editFile(t)
+		f := installFakeMounts(t)
+		before := readTestFile(t, path)
+		in := &stepReader{
+			lines:  []string{"e", "", "", "", "", mp + "2", "", "s", "s", "q"},
+			before: map[int]func(){8: func() { f.set(mp) }},
+		}
+		var out strings.Builder
+		if err := runConfig(t.Context(), in, &out, path); err != nil {
+			t.Fatalf("%v:\n%s", err, out.String())
+		}
+		if !strings.Contains(out.String(), "Not saved") || !strings.Contains(out.String(), want) {
+			t.Errorf("the move was saved while k was mounted:\n%s", out.String())
+		}
+		if got := readTestFile(t, path); got != before {
+			t.Errorf("the file changed:\n%s", got)
+		}
+	})
+}
+
 // deleteFile writes a config with mounts a and k in an isolated state
 // directory, and returns its path and k as Load validates it.
 func deleteFile(t *testing.T) (string, *config.Mount) {
