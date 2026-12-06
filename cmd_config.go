@@ -157,7 +157,10 @@ func (w *wizard) remove(ctx context.Context) error {
 // inUse returns why m cannot be deleted now: it is mounted, or its server
 // may run, or the mount table cannot tell. Once deleted, unmount could no
 // longer find it by name. The error names the command that frees it,
-// matching what unmount does in each state.
+// matching what unmount does in each state. A server that is starting has
+// no control socket yet and no mount, so only its lock shows it; a mount
+// appears only after the socket, so once both are absent and the lock is
+// free, no mount can be under way.
 func inUse(ctx context.Context, m *config.Mount) error {
 	mounted, err := isMounted(platform.Canonical(m.Mountpoint))
 	if err != nil {
@@ -175,6 +178,13 @@ func inUse(ctx context.Context, m *config.Mount) error {
 	case mounted:
 		return fmt.Errorf("%s is mounted, but its server is gone: run davdrive unmount --force %s first",
 			m.Name, m.Name)
+	}
+	locked, err := server.Locked(m.LockPath())
+	if err != nil {
+		return fmt.Errorf("cannot tell whether %s's server runs: %w", m.Name, err)
+	}
+	if locked {
+		return fmt.Errorf("%s's server is starting: once it has, run davdrive unmount %s first", m.Name, m.Name)
 	}
 
 	return nil

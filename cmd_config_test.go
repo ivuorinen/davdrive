@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -503,17 +504,19 @@ func TestConfigDelete(t *testing.T) {
 func TestConfigDeleteInUse(t *testing.T) {
 	answers := statusReply(server.Status{PID: 4242})
 	for _, tc := range []struct {
-		name    string
-		mounted bool
-		reply   http.HandlerFunc
-		table   error
-		want    string
+		name     string
+		mounted  bool
+		starting bool
+		reply    http.HandlerFunc
+		table    error
+		want     string
 	}{
 		{name: "mounted, server answers", mounted: true, reply: answers, want: "run davdrive unmount k first"},
 		{name: "server answers", reply: answers, want: "run davdrive unmount k first"},
 		{name: "mounted, no server", mounted: true, want: "run davdrive unmount --force k first"},
 		{name: "mounted, server broken", mounted: true, reply: brokenReply, want: "davdrive unmount --force k"},
 		{name: "server broken", reply: brokenReply, want: "pgrep -fl 'davdrive daemon'"},
+		{name: "server starting", starting: true, want: "k's server is starting"},
 		{name: "mount table unreadable", table: errors.New("table gone"), want: "table gone"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -521,6 +524,9 @@ func TestConfigDeleteInUse(t *testing.T) {
 			f := installFakeMounts(t)
 			if tc.mounted {
 				f.set(k.Mountpoint)
+			}
+			if tc.starting {
+				holdLock(t, k.LockPath())
 			}
 			if tc.reply != nil {
 				serveControl(t, k.SocketPath(), tc.reply)
@@ -540,6 +546,23 @@ func TestConfigDeleteInUse(t *testing.T) {
 				t.Errorf("the file changed:\n%s", got)
 			}
 		})
+	}
+}
+
+// holdLock takes the flock at path until the test ends, as a server does
+// from the start of its start-up, before its control socket exists.
+func holdLock(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // G304: path is in the test's state dir
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.Close() })
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
 	}
 }
 
