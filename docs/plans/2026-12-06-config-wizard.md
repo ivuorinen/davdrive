@@ -369,8 +369,8 @@ replaced is kept as `config.toml.bak` (`cp config.toml.bak config.toml` restores
   today. Tightening `Load` would change existing behaviour and is out of scope.
 - **Window between `mount` and its daemon**: `mount` reads the config, then the daemon it spawns reads it again.
   A wizard save in between changes what the daemon serves. Accepted: it needs both commands within milliseconds.
-- **Window between the `ErrChanged` check and the rename**: accepted. A hand edit landing inside it is lost;
-  `.bak` holds it if the file was hand-written.
+- **Window between the `ErrChanged` check and the rename**: accepted. A hand edit landing inside it is lost, and
+  `.bak` cannot recover it: the backup holds the version read before the check, not the edit.
 - **The check's password prompt reads the terminal directly**, while the wizard reads stdin through a
   `bufio.Reader`. This is safe on a terminal, where each read returns one line. `Password()` prompts only on a
   terminal; with piped input it returns its "no password" error, which the check reports.

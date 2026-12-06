@@ -115,9 +115,10 @@ mount at another server.
 
 Each change is saved once confirmed; Ctrl-D drops the change in progress. The file is written in a standard layout
 without comments, and a file in any other layout is first copied to the same path with `.bak` appended. A file
-that does not load is never rewritten; neither is one that changed on disk while the wizard ran. A mount is not
-deleted, and its mountpoint is not changed, while it is mounted or its server may run, and the wizard says how to
-free it. Any other change to a mounted share takes effect after `unmount` and `mount`.
+that does not load is never rewritten; neither is one that changed on disk while the wizard ran, except for an edit
+that lands in the moment between that check and the write, which is lost. A mount is not deleted, and its
+mountpoint is not changed, while it is mounted or its server may run, and the wizard says how to free it. Any other
+change to a mounted share takes effect after `unmount` and `mount`.
 
 ## Use
 
