@@ -276,6 +276,24 @@ func TestConfigNewCheck(t *testing.T) {
 	}
 }
 
+// TestConfigCheckCommandWithEnv picks the password_command check while
+// $DAVDRIVE_PASSWORD is set: Password returns the variable and never runs
+// the command, so the check says the command was not run instead of
+// reporting the password as found.
+func TestConfigCheckCommandWithEnv(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(config.EnvPassword, "secret")
+	path := filepath.Join(t.TempDir(), "config.toml")
+	mp := filepath.Join(t.TempDir(), "k")
+	out, err := runWizard(t, path, lines("n", "3", "https://dav.example", "k", "me", "false", mp, "", "p", "d", "q"))
+	if err != nil {
+		t.Fatalf("%v:\n%s", err, out)
+	}
+	if !strings.Contains(out, "password_command: not run") || strings.Contains(out, "password: ok") {
+		t.Errorf("the unchecked command was reported as working:\n%s", out)
+	}
+}
+
 func TestConfigMenuWithoutMounts(t *testing.T) {
 	out, err := runWizard(t, filepath.Join(t.TempDir(), "config.toml"), "e\nd\nq\n")
 	if err != nil {

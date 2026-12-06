@@ -737,16 +737,8 @@ func (w *wizard) check(ctx context.Context, m *config.Mount) error {
 	if err != nil || key == 's' {
 		return err
 	}
-	password, err := m.Password(ctx)
-	if err != nil {
-		_, _ = fmt.Fprintf(w.out, "  password failed: %v\n", err)
-
-		return nil
-	}
-	if m.User != "" {
-		_, _ = fmt.Fprintf(w.out, "  password: ok, %s\n", passwordSource(m))
-	}
-	if key == 'p' {
+	password, ok := w.checkPassword(ctx, m, key == 'p')
+	if !ok || key == 'p' {
 		return nil
 	}
 	if err := server.Check(ctx, m, password); err != nil {
@@ -757,6 +749,32 @@ func (w *wizard) check(ctx context.Context, m *config.Mount) error {
 	_, _ = fmt.Fprintf(w.out, "  connection: ok, listed %s\n", m.URL)
 
 	return nil
+}
+
+// checkPassword gets m's password as mount would and reports where it came
+// from, or why it failed; ok is false when the check ends there.
+// commandOnly is the password_command check: Password prefers
+// $DAVDRIVE_PASSWORD and would never run the command, so with the variable
+// set the check says the command was not run rather than report a
+// password the command did not give.
+func (w *wizard) checkPassword(ctx context.Context, m *config.Mount, commandOnly bool) (string, bool) {
+	if _, set := os.LookupEnv(config.EnvPassword); set && commandOnly && m.PasswordCommand != "" {
+		_, _ = fmt.Fprintf(w.out, "  password_command: not run, since $%s is set and comes first\n",
+			config.EnvPassword)
+
+		return "", false
+	}
+	password, err := m.Password(ctx)
+	if err != nil {
+		_, _ = fmt.Fprintf(w.out, "  password failed: %v\n", err)
+
+		return "", false
+	}
+	if m.User != "" {
+		_, _ = fmt.Fprintf(w.out, "  password: ok, %s\n", passwordSource(m))
+	}
+
+	return password, true
 }
 
 // passwordSource says where Password found the password, never what it is.
