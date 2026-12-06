@@ -227,13 +227,15 @@ func Save(path string, cfg *Config, base []byte) ([]byte, error) {
 	return data, nil
 }
 
-// guardOverwrite fails with ErrChanged when path no longer holds base, and
-// copies a file that is not Canonical to path.bak, since the rewrite that
-// follows loses its comments and layout. It refuses when path.bak is
-// target, the file the save replaces, as when path links to path.bak:
-// the save would overwrite the backup it just wrote.
+// guardOverwrite fails with ErrChanged when target, the file the save
+// replaces, no longer holds base: reading path again would follow a link
+// that may have moved since target was resolved. A file that is not
+// Canonical is copied to path.bak, since the rewrite that follows loses
+// its comments and layout. It refuses when path.bak is target, as when
+// path links to path.bak: the save would overwrite the backup it just
+// wrote.
 func guardOverwrite(path, target string, base []byte) error {
-	current, err := os.ReadFile(path) //nolint:gosec // G304: path is the config file the user named
+	current, err := os.ReadFile(target) //nolint:gosec // G304: target is the config file the user named, resolved
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}

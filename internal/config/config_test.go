@@ -390,6 +390,25 @@ func TestSaveBackupIsTarget(t *testing.T) {
 	}
 }
 
+// TestGuardChecksTarget runs the guard after the link moved: it points to
+// a file that still holds base, while the save replaces the hand-written
+// file the link pointed to when the target was resolved. The guard checks
+// the file the save replaces, so it reports the change.
+func TestGuardChecksTarget(t *testing.T) {
+	dir := t.TempDir()
+	base := encode(t, oneMount("/mnt/k"))
+	moved, target := filepath.Join(dir, "moved.toml"), filepath.Join(dir, "target.toml")
+	writeFile(t, moved, base)
+	writeFile(t, target, handWritten)
+	link := filepath.Join(dir, "config.toml")
+	if err := os.Symlink("moved.toml", link); err != nil {
+		t.Fatal(err)
+	}
+	if err := guardOverwrite(link, target, []byte(base)); !errors.Is(err, ErrChanged) {
+		t.Errorf("guardOverwrite = %v, want ErrChanged: the file the save replaces is not base", err)
+	}
+}
+
 func TestSaveRefuses(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	old := []byte(encode(t, oneMount("/mnt/k")))
