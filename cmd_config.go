@@ -413,19 +413,25 @@ func (w *wizard) checkNewName(name string) error {
 // askAccount asks for the user and, with one, how to get the password.
 // The password itself is never asked for or stored. A keychain command is
 // suggested only for a new user: an unchanged user without a
-// password_command keeps having none.
+// password_command keeps having none. A typed "-" for the user drops the
+// password_command with it; Enter keeps both as they are.
 func (w *wizard) askAccount(m *config.Mount, defUser string) error {
 	prev := m.User
 	if prev != "" {
 		defUser = prev
 	}
-	user, err := w.p.ask("User; - for none", defUser, nil)
+	user, typed, err := w.p.answer("User; - for none", defUser, nil)
 	if err != nil {
 		return err
 	}
-	m.User = noneIfDash(user)
+	if typed {
+		user = noneIfDash(user)
+	}
+	m.User = user
 	if m.User == "" {
-		m.PasswordCommand = ""
+		if typed {
+			m.PasswordCommand = ""
+		}
 
 		return nil
 	}
@@ -437,13 +443,19 @@ func (w *wizard) askAccount(m *config.Mount, defUser string) error {
 			"  password first with:\n    %s\n  Enter - for none: the password then comes from $%s or a prompt.\n",
 			store, config.EnvPassword)
 	}
-	command, err := w.p.ask("password_command; - for none", def, nil)
-	m.PasswordCommand = noneIfDash(command)
+	command, typed, err := w.p.answer("password_command; - for none", def, nil)
+	if err != nil {
+		return err
+	}
+	if typed {
+		command = noneIfDash(command)
+	}
+	m.PasswordCommand = command
 
-	return err
+	return nil
 }
 
-// noneIfDash maps the answer "-", which empties an optional field, to "".
+// noneIfDash maps a typed "-", which empties an optional field, to "".
 func noneIfDash(s string) string {
 	if s == "-" {
 		return ""
@@ -545,12 +557,14 @@ func (w *wizard) askAdvanced(ctx context.Context, m *config.Mount) error {
 	if err != nil || !ok {
 		return err
 	}
-	options, err := w.p.ask("mount_options, comma-separated; - for none",
+	options, typed, err := w.p.answer("mount_options, comma-separated; - for none",
 		strings.Join(m.MountOptions, ","), checkMountOptions)
 	if err != nil {
 		return err
 	}
-	m.MountOptions = splitOptions(options)
+	if typed {
+		m.MountOptions = splitOptions(options)
+	}
 	vfs := maps.Clone(m.VFS)
 	if vfs == nil {
 		vfs = map[string]any{}
@@ -568,15 +582,18 @@ func (w *wizard) askAdvanced(ctx context.Context, m *config.Mount) error {
 	return nil
 }
 
-// askVFS asks for one [vfs] option, checked as the server applies it. The
-// default is left unwritten, and an unchanged value keeps its type.
+// askVFS asks for one [vfs] option, checked as the server applies it.
+// Enter leaves the option as it is: unset, or set with its type kept, as
+// does typing the value it is set to. A typed value is written even when
+// it equals the default, so that it wins over an RCLONE_* variable in the
+// environment mount runs in.
 func (w *wizard) askVFS(ctx context.Context, vfs map[string]any, key, def, label string) error {
 	current, set := vfs[key]
 	shown := def
 	if set {
 		shown = fmt.Sprint(current)
 	}
-	s, err := w.p.ask(label+"; - for the default", shown, func(s string) error {
+	s, typed, err := w.p.answer(label+"; - for the default", shown, func(s string) error {
 		if s == "-" {
 			return nil
 		}
@@ -588,7 +605,7 @@ func (w *wizard) askVFS(ctx context.Context, vfs map[string]any, key, def, label
 		return err
 	case s == "-":
 		delete(vfs, key)
-	case s == shown && (set || s == def):
+	case !typed, set && s == shown:
 	default:
 		vfs[key] = s
 	}
@@ -847,6 +864,16 @@ func (p *prompter) line(label string) (string, error) {
 // ask asks for a value, showing def in brackets; an empty answer takes
 // def. While check rejects the answer, it shows why and asks again.
 func (p *prompter) ask(label, def string, check func(string) error) (string, error) {
+	s, _, err := p.answer(label, def, check)
+
+	return s, err
+}
+
+// answer is ask that also reports whether the value was typed, not taken
+// from def by an empty answer. Only a typed "-" clears an optional field:
+// Enter keeps a value that happens to be "-", or a list written as [],
+// exactly as it is, and a typed value is kept even when it equals def.
+func (p *prompter) answer(label, def string, check func(string) error) (string, bool, error) {
 	prompt := label + ": "
 	if def != "" {
 		prompt = label + " [" + def + "]: "
@@ -854,24 +881,25 @@ func (p *prompter) ask(label, def string, check func(string) error) (string, err
 	for {
 		s, err := p.line(prompt)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
-		if s == "" {
+		typed := s != ""
+		if !typed {
 			s = def
 		}
 		if check == nil {
-			return s, nil
+			return s, typed, nil
 		}
 		if err := check(s); err != nil {
 			if errors.Is(err, errAborted) {
-				return "", err
+				return "", false, err
 			}
 			_, _ = fmt.Fprintf(p.out, "  %v\n", err)
 
 			continue
 		}
 
-		return s, nil
+		return s, typed, nil
 	}
 }
 

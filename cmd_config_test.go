@@ -370,6 +370,42 @@ func TestConfigEditKeepsNoPasswordCommand(t *testing.T) {
 	}
 }
 
+// TestConfigEditKeepsDefaults takes the defaults of a mount whose fields
+// "-" would clear or a split would rewrite: an anonymous mount with a
+// password_command, a user named "-", and mount_options = []. Only a typed
+// answer changes a field; Enter keeps what is there.
+func TestConfigEditKeepsDefaults(t *testing.T) {
+	for _, tc := range []struct{ fields, answers string }{
+		{"password_command = \"printf x\"\n", "e\n\n\n\n\n\nq\n"},
+		{"user = \"-\"\n", "e\n\n\n\n\n\n\nq\n"},
+		// The advanced options opened: an empty list stays [].
+		{"mount_options = []\n", "e\n\n\n\n\ny\n\n\n\nq\n"},
+	} {
+		path := filepath.Join(t.TempDir(), "config.toml")
+		file := "[mounts.k]\nurl = \"https://dav.example\"\n" + tc.fields + "mountpoint = \"/mnt/k/x\"\n"
+		writeTestFile(t, path, file)
+		out, err := runWizard(t, path, tc.answers)
+		if err != nil || !strings.Contains(out, "No changes") || readTestFile(t, path) != file {
+			t.Errorf("%s: Enter through every prompt changed the mount (%v):\n%s", tc.fields, err, out)
+		}
+	}
+}
+
+// TestConfigEditTypedVFSDefault types the default upload delay for a mount
+// that does not set it: the typed value is written, so it wins over an
+// RCLONE_VFS_WRITE_BACK in the environment mount runs in.
+func TestConfigEditTypedVFSDefault(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	writeTestFile(t, path, "[mounts.k]\nurl = \"https://dav.example\"\nmountpoint = \"/mnt/k/x\"\n")
+	out, err := runWizard(t, path, lines("e", "", "", "", "", "y", "", "5s", "", "s", "s", "q"))
+	if err != nil {
+		t.Fatalf("%v:\n%s", err, out)
+	}
+	if got := rawMount(t, path, "k").VFS["vfs_write_back"]; got != "5s" {
+		t.Errorf("vfs_write_back = %v, want the typed 5s:\n%s", got, readTestFile(t, path))
+	}
+}
+
 func TestConfigEditUser(t *testing.T) {
 	for _, tc := range []struct {
 		answers               []string
