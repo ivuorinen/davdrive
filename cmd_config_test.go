@@ -327,10 +327,13 @@ func TestPick(t *testing.T) {
 }
 
 // editFile writes a commented config with mount k, every optional field
-// set, and returns its path and k's mountpoint.
+// set, and returns its path and k's mountpoint. The state directory is
+// the test's own, and short: a mountpoint change asks k's control socket
+// whether k's server runs.
 func editFile(t *testing.T) (path, mp string) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", shortDir(t))
 	mp = filepath.Join(t.TempDir(), "k")
 	path = filepath.Join(t.TempDir(), "config.toml")
 	writeTestFile(t, path, "# hand-written\n[mounts.k]\nurl = \"https://dav.example\"\nuser = \"me\"\n"+
