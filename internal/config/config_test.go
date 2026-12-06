@@ -78,6 +78,41 @@ func TestLoadExpandsHome(t *testing.T) {
 	}
 }
 
+// TestDecodeKeepsValuesAsWritten checks that Decode leaves every value as
+// the file has it, so a config can be written back without replacing ~/x
+// with the home directory.
+func TestDecodeKeepsValuesAsWritten(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	data := []byte(mountTOML("k", testURL, "~/x") + mountTOML("rel", testURL, "relative"))
+	raw, err := Decode("c.toml", data)
+	if err != nil {
+		t.Fatalf("Decode = %v; it must not validate", err)
+	}
+	if m := raw.Mounts["k"]; raw.Path != "c.toml" || m.Name != "k" || m.Mountpoint != "~/x" {
+		t.Errorf("Decode = path %q, mount name %q, mountpoint %q; want c.toml, k, ~/x", raw.Path, m.Name, m.Mountpoint)
+	}
+	if _, err := Decode("c.toml", []byte(mountTOML("k", testURL, "/m")+"mountpiont = \"x\"\n")); err == nil ||
+		!strings.Contains(err.Error(), "unknown keys") {
+		t.Errorf("Decode with an unknown key = %v, want it refused", err)
+	}
+}
+
+func TestParseValidatesAndResolves(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if _, err := Parse("c.toml", []byte(mountTOML("rel", testURL, "relative"))); err == nil ||
+		!strings.Contains(err.Error(), "c.toml: mounts.rel: ") {
+		t.Errorf("Parse with a relative mountpoint = %v, want it refused and named", err)
+	}
+	parsed, err := Parse("c.toml", []byte(mountTOML("k", testURL, "~/x")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := parsed.Mounts["k"].Mountpoint, filepath.Join(home, "x"); got != want {
+		t.Errorf("Parse mountpoint = %q, want %q", got, want)
+	}
+}
+
 func TestMountSelection(t *testing.T) {
 	one, err := Load(writeConfig(t, "[mounts.a]\nurl = \"https://dav.example\"\nmountpoint = \"/mnt/a\"\n"))
 	if err != nil {

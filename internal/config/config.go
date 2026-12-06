@@ -107,11 +107,24 @@ func xdgDir(env, fallback string) string {
 
 // Load reads and validates the config file at path.
 func Load(path string) (*Config, error) {
-	cfg := &Config{Path: path}
-	md, err := toml.DecodeFile(path, cfg)
+	data, err := os.ReadFile(path) //nolint:gosec // G304: path is the config file the user named
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("config file %s does not exist; see the README for an example", path)
 	}
+	if err != nil {
+		return nil, fmt.Errorf("reading %s: %w", path, err)
+	}
+
+	return Parse(path, data)
+}
+
+// Decode reads data, the contents of the config file at path, without
+// validating it: every value stays as written, so the config can be
+// encoded back without replacing ~/x by the home directory. It refuses
+// invalid TOML and unknown keys, which encoding would drop.
+func Decode(path string, data []byte) (*Config, error) {
+	cfg := &Config{Path: path}
+	md, err := toml.Decode(string(data), cfg)
 	if err != nil {
 		return nil, fmt.Errorf("reading %s: %w", path, err)
 	}
@@ -125,6 +138,19 @@ func Load(path string) (*Config, error) {
 	}
 	for name, m := range cfg.Mounts {
 		m.Name = name
+	}
+
+	return cfg, nil
+}
+
+// Parse decodes and validates data, the contents of the config file at
+// path, resolving each mountpoint to a clean absolute path.
+func Parse(path string, data []byte) (*Config, error) {
+	cfg, err := Decode(path, data)
+	if err != nil {
+		return nil, err
+	}
+	for name, m := range cfg.Mounts {
 		if err := m.validate(); err != nil {
 			return nil, fmt.Errorf("%s: mounts.%s: %w", path, name, err)
 		}
