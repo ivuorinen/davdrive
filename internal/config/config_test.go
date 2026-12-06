@@ -519,8 +519,9 @@ func TestPathsFollowXDG(t *testing.T) {
 
 func TestLoadErrors(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "config.toml")
-	if _, err := Load(missing); err == nil || !strings.Contains(err.Error(), missing+" does not exist") {
-		t.Errorf("Load of a missing file = %v, want it named as missing", err)
+	_, err := Load(missing)
+	if want := missing + " does not exist; run davdrive config"; err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("Load of a missing file = %v, want it named as missing, pointing at davdrive config", err)
 	}
 	broken := writeConfig(t, "[mounts.k\n")
 	if _, err := Load(broken); err == nil || !strings.HasPrefix(err.Error(), "reading "+broken+": ") {

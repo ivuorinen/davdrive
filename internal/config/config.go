@@ -111,7 +111,8 @@ func xdgDir(env, fallback string) string {
 func Load(path string) (*Config, error) {
 	data, err := os.ReadFile(path) //nolint:gosec // G304: path is the config file the user named
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("config file %s does not exist; see the README for an example", path)
+		return nil, fmt.Errorf("config file %s does not exist; run davdrive config, or see the README for an example",
+			path)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("reading %s: %w", path, err)
