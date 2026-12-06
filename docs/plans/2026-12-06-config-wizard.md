@@ -372,7 +372,9 @@ replaced is kept as `config.toml.bak` (`cp config.toml.bak config.toml` restores
 - **Window between `mount` and its daemon**: `mount` reads the config, then the daemon it spawns reads it again.
   A wizard save in between changes what the daemon serves. Accepted: it needs both commands within milliseconds.
 - **Window between the `ErrChanged` check and the rename**: accepted. A hand edit landing inside it is lost, and
-  `.bak` cannot recover it: the backup holds the version read before the check, not the edit.
+  `.bak` cannot recover it. `.bak` is written only when the version read was hand-written, and then holds that
+  version, never the lost edit; otherwise it is missing or left from an earlier save, and restoring it would also
+  undo the saves made since.
 - **The check's password prompt reads the terminal directly**, while the wizard reads stdin through a
   `bufio.Reader`. This is safe on a terminal, where each read returns one line. `Password()` prompts only on a
   terminal; with piped input it returns its "no password" error, which the check reports.
