@@ -3,6 +3,7 @@
 package config
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -37,20 +38,21 @@ var validName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 // Config is the parsed config file.
 type Config struct {
 	Path   string            `toml:"-"`
-	Mounts map[string]*Mount `toml:"mounts"`
+	Mounts map[string]*Mount `toml:"mounts,omitempty"`
 }
 
-// Mount is one WebDAV share and where it is mounted.
+// Mount is one WebDAV share and where it is mounted. omitempty keeps Encode
+// from writing optional keys the file did not set.
 type Mount struct {
 	Name            string   `toml:"-"`
 	URL             string   `toml:"url"`
-	User            string   `toml:"user"`
-	PasswordCommand string   `toml:"password_command"`
+	User            string   `toml:"user,omitempty"`
+	PasswordCommand string   `toml:"password_command,omitempty"`
 	Mountpoint      string   `toml:"mountpoint"`
-	MountOptions    []string `toml:"mount_options"`
+	MountOptions    []string `toml:"mount_options,omitempty"`
 	// VFS holds rclone VFS options by their config names, for example
 	// vfs_cache_max_size. They override the defaults set by the server.
-	VFS map[string]any `toml:"vfs"`
+	VFS map[string]any `toml:"vfs,omitempty"`
 }
 
 // DefaultPath is $DAVDRIVE_CONFIG, else $XDG_CONFIG_HOME/davdrive/config.toml.
@@ -160,6 +162,142 @@ func Parse(path string, data []byte) (*Config, error) {
 	}
 
 	return cfg, nil
+}
+
+// Encode renders cfg as TOML with the values exactly as cfg holds them:
+// pass a Decoded config, not a Parsed one, or resolved mountpoints replace
+// the ones the user wrote. Comments and layout are not kept. Tables come
+// unindented and separated by a blank line; the encoder never writes a
+// line break inside a value, so every line starting with [ is a header.
+func Encode(cfg *Config) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := toml.NewEncoder(&buf)
+	enc.Indent = ""
+	if err := enc.Encode(cfg); err != nil {
+		return nil, err
+	}
+
+	return bytes.ReplaceAll(buf.Bytes(), []byte("\n["), []byte("\n\n[")), nil
+}
+
+// Canonical reports whether data is exactly what Encode writes for it, so
+// that rewriting it loses nothing: no comment, no hand layout.
+func Canonical(data []byte) bool {
+	cfg, err := Decode("", data)
+	if err != nil {
+		return false
+	}
+	encoded, err := Encode(cfg)
+
+	return err == nil && bytes.Equal(encoded, data)
+}
+
+// ErrChanged is returned by Save when the file no longer holds what was
+// read from it: someone changed it in between.
+var ErrChanged = errors.New("changed on disk since it was read")
+
+// Save writes cfg, a Decoded config, to path, and returns the bytes it
+// wrote. base is what was read from path, nil when it did not exist; if
+// the file holds anything else now, Save returns ErrChanged rather than
+// overwrite someone's edit. It refuses a config Load would reject. A file
+// that is not Canonical is copied to path.bak first: rewriting it drops
+// its comments and layout. The write goes through a symlink, so a config
+// kept in a dotfiles repository stays linked, keeps an existing file's
+// mode, and replaces the file atomically.
+func Save(path string, cfg *Config, base []byte) ([]byte, error) {
+	data, err := Encode(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := Parse(path, data); err != nil {
+		return nil, err
+	}
+	if err := guardOverwrite(path, base); err != nil {
+		return nil, err
+	}
+	target, mode, err := saveTarget(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := writeAtomic(target, data, mode); err != nil {
+		return nil, fmt.Errorf("writing %s: %w", path, err)
+	}
+
+	return data, nil
+}
+
+// guardOverwrite fails with ErrChanged when path no longer holds base, and
+// copies a file that is not Canonical to path.bak, since the rewrite that
+// follows loses its comments and layout.
+func guardOverwrite(path string, base []byte) error {
+	current, err := os.ReadFile(path) //nolint:gosec // G304: path is the config file the user named
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if !bytes.Equal(current, base) {
+		return fmt.Errorf("%s: %w", path, ErrChanged)
+	}
+	if len(current) == 0 || Canonical(current) {
+		return nil
+	}
+	if err := writeAtomic(path+".bak", current, 0o600); err != nil {
+		return fmt.Errorf("backing up %s: %w", path, err)
+	}
+
+	return nil
+}
+
+// saveTarget resolves path through symlinks and returns the file to
+// replace and the mode to give it: the existing file's, else 0600.
+func saveTarget(path string) (string, fs.FileMode, error) {
+	target, err := filepath.EvalSymlinks(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return path, 0o600, nil
+	}
+	if err != nil {
+		return "", 0, err
+	}
+	fi, err := os.Stat(target)
+	if err != nil {
+		return "", 0, err
+	}
+
+	return target, fi.Mode().Perm(), nil
+}
+
+// writeAtomic replaces path with data through a temp file renamed over
+// it: readers see the old file or the new one, never part of either, and
+// a symlink at path is replaced rather than followed. A missing directory
+// is created 0700.
+func writeAtomic(path string, data []byte, mode fs.FileMode) (err error) {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = f.Close()
+			_ = os.Remove(f.Name())
+		}
+	}()
+	if err := f.Chmod(mode); err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+
+	return os.Rename(f.Name(), path)
 }
 
 func validateURL(raw string) error {
