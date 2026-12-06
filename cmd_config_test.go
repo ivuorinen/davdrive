@@ -596,11 +596,18 @@ func deleteFile(t *testing.T) (string, *config.Mount) {
 	return path, k
 }
 
+// TestConfigDeleteDeclined answers the confirmation with Enter. It checks
+// that the question was asked: a delete refused before it would leave the
+// file unchanged too, with the empty answer spent at the menu.
 func TestConfigDeleteDeclined(t *testing.T) {
 	path, _ := deleteFile(t)
 	before := readTestFile(t, path)
-	if _, err := runWizard(t, path, lines("d", "k", "", "q")); err != nil {
+	out, err := runWizard(t, path, lines("d", "k", "", "q"))
+	if err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(out, "Delete k? [y/N]") {
+		t.Errorf("the delete was not offered:\n%s", out)
 	}
 	if got := readTestFile(t, path); got != before {
 		t.Errorf("declining the delete rewrote the file:\n%s", got)
