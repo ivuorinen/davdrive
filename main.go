@@ -53,7 +53,7 @@ func newRootCmd() *cobra.Command {
 	}
 	root.PersistentFlags().StringVar(&a.configPath, "config", config.DefaultPath(), "config file")
 	root.PersistentFlags().CountVarP(&a.verbose, "verbose", "v", "log more; -vv logs debug output")
-	root.AddCommand(a.mountCmd(), a.daemonCmd(), a.unmountCmd(), a.statusCmd())
+	root.AddCommand(a.mountCmd(), a.daemonCmd(), a.unmountCmd(), a.statusCmd(), a.configCmd())
 
 	return root
 }

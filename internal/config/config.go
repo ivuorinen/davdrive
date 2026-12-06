@@ -300,7 +300,19 @@ func writeAtomic(path string, data []byte, mode fs.FileMode) (err error) {
 	return os.Rename(f.Name(), path)
 }
 
-func validateURL(raw string) error {
+// ValidName fails for a name that cannot name a mount: it also names the
+// mount's control socket, log and lock files.
+func ValidName(name string) error {
+	if !validName.MatchString(name) {
+		return errors.New("name may contain only letters, digits, '.', '_' and '-'")
+	}
+
+	return nil
+}
+
+// ValidateURL fails for a url that is not https://, or http:// to a
+// server on this machine.
+func ValidateURL(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 		return fmt.Errorf("url %q is not an http(s) URL", raw)
@@ -506,10 +518,10 @@ func (m *Mount) Password(ctx context.Context) (string, error) {
 }
 
 func (m *Mount) validate() error {
-	if !validName.MatchString(m.Name) {
-		return errors.New("name may contain only letters, digits, '.', '_' and '-'")
+	if err := ValidName(m.Name); err != nil {
+		return err
 	}
-	if err := validateURL(m.URL); err != nil {
+	if err := ValidateURL(m.URL); err != nil {
 		return err
 	}
 	mp, err := resolveMountpoint(m.Mountpoint)

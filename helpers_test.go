@@ -169,6 +169,20 @@ func execute(ctx context.Context, args ...string) error {
 	return root.ExecuteContext(ownConfig(ctx))
 }
 
+// executeWithInput runs the CLI with args and input on its stdin, and
+// returns what the command wrote to its output.
+func executeWithInput(ctx context.Context, input string, args ...string) (string, error) {
+	root := newRootCmd() //nolint:contextcheck // the commands get ctx through ExecuteContext below
+	root.SetArgs(args)
+	root.SetIn(strings.NewReader(input))
+	var out strings.Builder
+	root.SetOut(&out)
+	root.SetErr(io.Discard)
+	err := root.ExecuteContext(ownConfig(ctx))
+
+	return out.String(), err
+}
+
 // ownConfig gives ctx its own copy of rclone's config, so that the log
 // level setupLogging sets lands there instead of in the global config,
 // which goroutines that rclone leaves behind after a server stops still
