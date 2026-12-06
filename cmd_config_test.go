@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -469,6 +470,48 @@ func TestConfigDeleteDeclined(t *testing.T) {
 	}
 	if got := readTestFile(t, path); got != before {
 		t.Errorf("declining the delete rewrote the file:\n%s", got)
+	}
+}
+
+// stepReader hands the wizard one line per Read, and runs before[i] just
+// before it hands over line i: the test acts while the wizard waits at
+// that prompt, as another terminal would.
+type stepReader struct {
+	lines  []string
+	before map[int]func()
+	next   int
+}
+
+func (r *stepReader) Read(p []byte) (int, error) {
+	if r.next == len(r.lines) {
+		return 0, io.EOF
+	}
+	if f := r.before[r.next]; f != nil {
+		f()
+	}
+	n := copy(p, r.lines[r.next]+"\n")
+	r.next++
+
+	return n, nil
+}
+
+// TestConfigDeleteRechecks mounts k while the wizard waits for the delete
+// to be confirmed: the delete is refused, as it is for a share mounted
+// before the wizard started.
+func TestConfigDeleteRechecks(t *testing.T) {
+	path, k := deleteFile(t)
+	f := installFakeMounts(t)
+	before := readTestFile(t, path)
+	in := &stepReader{lines: []string{"d", "k", "y", "q"}, before: map[int]func(){2: func() { f.set(k.Mountpoint) }}}
+	var out strings.Builder
+	if err := runConfig(t.Context(), in, &out, path); err != nil {
+		t.Fatalf("%v:\n%s", err, out.String())
+	}
+	if want := "run davdrive unmount --force k first"; !strings.Contains(out.String(), want) {
+		t.Errorf("output lacks %q:\n%s", want, out.String())
+	}
+	if got := readTestFile(t, path); got != before {
+		t.Errorf("k was deleted while mounted:\n%s", got)
 	}
 }
 

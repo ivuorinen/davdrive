@@ -130,7 +130,9 @@ func (w *wizard) menu() []option {
 	return []option{{'e', "Edit a mount"}, {'n', "New mount"}, {'d', "Delete a mount"}, {'q', "Quit"}}
 }
 
-// remove deletes a mount that is not in use, after a confirmation.
+// remove deletes a mount that is not in use, after a confirmation. The
+// check runs again once confirmed: the share may have been mounted while
+// the question waited.
 func (w *wizard) remove(ctx context.Context) error {
 	name, err := w.pick("Delete which mount")
 	if err != nil {
@@ -143,6 +145,9 @@ func (w *wizard) remove(ctx context.Context) error {
 	w.rewriteNotice()
 	ok, err := w.p.confirm("Delete "+name+"?", false)
 	if err != nil || !ok {
+		return err
+	}
+	if err := inUse(ctx, m); err != nil {
 		return err
 	}
 	if err := w.commit(with(w.raw, name, nil)); err != nil {
