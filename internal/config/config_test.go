@@ -341,6 +341,26 @@ func TestSaveThroughSymlink(t *testing.T) {
 	}
 }
 
+// TestSaveThroughDanglingSymlink saves through a link whose target does
+// not exist yet, as a dotfiles checkout can leave it: the target is
+// created and the link stays, instead of being replaced by a file.
+func TestSaveThroughDanglingSymlink(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "dotfiles", "config.toml")
+	link := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Save(link, oneMount("/mnt/new"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if !isSymlink(t, link) {
+		t.Fatal("the dangling link was replaced by a file")
+	}
+	if got := readFile(t, target); !strings.Contains(got, "/mnt/new") {
+		t.Errorf("link target = %q, want the new config", got)
+	}
+}
+
 // TestSaveBackupIsTarget saves through a link to path.bak itself: the
 // backup and the save would write the same file, and the hand-written
 // text would be lost, so Save refuses.
