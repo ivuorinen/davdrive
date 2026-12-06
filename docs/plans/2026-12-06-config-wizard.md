@@ -119,6 +119,7 @@ In this order:
   `os.CreateTemp` in the target's directory, keep the existing file mode (new files `0600`, new directories
   `0700`), `Sync`, `Close`, `Rename`. The temp file is removed on every error path. The `.bak` is written the
   same way, so a symlink planted at `config.toml.bak` is replaced rather than followed.
+  A link to a file that does not exist is refused, not replaced.
 
 It returns the bytes written, which the wizard keeps as its new `base`.
 

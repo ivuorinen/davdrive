@@ -341,23 +341,35 @@ func TestSaveThroughSymlink(t *testing.T) {
 	}
 }
 
-// TestSaveThroughDanglingSymlink saves through a link whose target does
-// not exist yet, as a dotfiles checkout can leave it: the target is
-// created and the link stays, instead of being replaced by a file.
-func TestSaveThroughDanglingSymlink(t *testing.T) {
-	target := filepath.Join(t.TempDir(), "dotfiles", "config.toml")
-	link := filepath.Join(t.TempDir(), "config.toml")
-	if err := os.Symlink(target, link); err != nil {
+// TestSaveRefusesDanglingSymlink saves through a link whose target does
+// not exist, as a dotfiles checkout can leave it: Save refuses, and the
+// link stays. The second link climbs out of a symlinked directory, which
+// only the filesystem resolves correctly; joining it by hand names the
+// link itself again.
+func TestSaveRefusesDanglingSymlink(t *testing.T) {
+	top, actual := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(actual, "sub"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Save(link, oneMount("/mnt/new"), nil); err != nil {
+	if err := os.Symlink(filepath.Join(actual, "sub"), filepath.Join(top, "jump")); err != nil {
 		t.Fatal(err)
 	}
-	if !isSymlink(t, link) {
-		t.Fatal("the dangling link was replaced by a file")
-	}
-	if got := readFile(t, target); !strings.Contains(got, "/mnt/new") {
-		t.Errorf("link target = %q, want the new config", got)
+	for _, tc := range []struct{ name, dir, target string }{
+		{"missing target", t.TempDir(), filepath.Join(t.TempDir(), "dotfiles", "config.toml")},
+		{"through a symlinked directory", top, "jump/../config.toml"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			link := filepath.Join(tc.dir, "config.toml")
+			if err := os.Symlink(tc.target, link); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Save(link, oneMount("/mnt/new"), nil); err == nil {
+				t.Error("Save wrote through a link to a missing file")
+			}
+			if !isSymlink(t, link) {
+				t.Error("the link was replaced by a file")
+			}
+		})
 	}
 }
 

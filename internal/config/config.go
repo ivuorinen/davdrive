@@ -259,19 +259,14 @@ func guardOverwrite(path, target string, base []byte) error {
 
 // saveTarget resolves path through symlinks and returns the file to
 // replace and the mode to give it: the existing file's, else 0600. A link
-// to a file that does not exist yet, as a dotfiles checkout can leave it,
-// resolves to that file, so the save creates it and the link stays. A
-// loop of links is an error from EvalSymlinks, never ErrNotExist, so the
-// recursion ends at the first path that is missing and not a link.
+// to a file that does not exist, as a dotfiles checkout can leave it, is
+// refused: replacing the link would unlink the config from its
+// repository, and only the filesystem resolves where the link points.
 func saveTarget(path string) (string, fs.FileMode, error) {
 	target, err := filepath.EvalSymlinks(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		if link, err := os.Readlink(path); err == nil {
-			if !filepath.IsAbs(link) {
-				link = filepath.Join(filepath.Dir(path), link)
-			}
-
-			return saveTarget(link)
+			return "", 0, fmt.Errorf("%s links to %s, which does not exist: create it, or remove the link", path, link)
 		}
 
 		return path, 0o600, nil
