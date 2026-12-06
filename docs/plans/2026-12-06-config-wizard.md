@@ -115,6 +115,7 @@ In this order:
   return `ErrChanged` ("changed on disk since it was read; run davdrive config again").
 - **Back up**: if the current file is non-empty and not `Canonical`, write it to `path + ".bak"` first: beside
   the path as given, not beside a symlink's target, so a dotfiles repository does not collect `.bak` files.
+  A `.bak` that is, or leads to, the file the save replaces is refused.
 - **Write**: atomically. Resolve symlinks with `filepath.EvalSymlinks` so a link stays a link, then
   `os.CreateTemp` in the target's directory, keep the existing file mode (new files `0600`, new directories
   `0700`), `Sync`, `Close`, `Rename`. The temp file is removed on every error path. The `.bak` is written the

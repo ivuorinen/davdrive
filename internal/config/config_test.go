@@ -390,6 +390,27 @@ func TestSaveBackupIsTarget(t *testing.T) {
 	}
 }
 
+// TestSaveBackupInChain saves through config.toml -> config.toml.bak ->
+// hand.toml: the backup would replace the middle link with a file, and
+// config.toml would no longer reach the saved config, so Save refuses.
+func TestSaveBackupInChain(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	writeFile(t, filepath.Join(dir, "hand.toml"), handWritten)
+	if err := os.Symlink("hand.toml", path+".bak"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("config.toml.bak", path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Save(path, oneMount("/mnt/new"), []byte(handWritten)); err == nil {
+		t.Error("Save replaced a link in the config's own chain")
+	}
+	if !isSymlink(t, path+".bak") || readFile(t, path) != handWritten {
+		t.Errorf("the chain changed: config.toml holds %q", readFile(t, path))
+	}
+}
+
 // TestGuardChecksTarget runs the guard after the link moved: it points to
 // a file that still holds base, while the save replaces the hand-written
 // file the link pointed to when the target was resolved. The guard checks

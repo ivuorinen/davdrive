@@ -245,11 +245,14 @@ func guardOverwrite(path, target string, base []byte) error {
 	if len(current) == 0 || Canonical(current) {
 		return nil
 	}
-	// Lstat: a .bak that is itself a symlink is replaced, not followed.
+	// Stat follows .bak: every link from path to target resolves to target,
+	// so this also refuses a .bak that is a link in that chain, which the
+	// backup would replace with a file. Any other .bak link is replaced.
 	bak := path + ".bak"
-	if fb, err := os.Lstat(bak); err == nil {
+	if fb, err := os.Stat(bak); err == nil {
 		if ft, err := os.Stat(target); err == nil && os.SameFile(fb, ft) {
-			return fmt.Errorf("cannot back up %s: %s is the file it points to; rename that file first", path, bak)
+			return fmt.Errorf("cannot back up %s: %s leads to the file it points to; rename or remove %s first",
+				path, bak, bak)
 		}
 	}
 	if err := writeAtomic(bak, current, 0o600); err != nil {
