@@ -375,6 +375,11 @@ replaced is kept as `config.toml.bak` (`cp config.toml.bak config.toml` restores
   `.bak` cannot recover it. `.bak` is written only when the version read was hand-written, and then holds that
   version, never the lost edit; otherwise it is missing or left from an earlier save, and restoring it would also
   undo the saves made since.
+- **Window between the in-use check and the save**: a delete or a mountpoint change is checked against the share's
+  mount, control socket and lock just before the save. A server started for the share in between has already read
+  the old entry, and one that mounts and is killed between the check's own calls leaves a mount the check did not
+  see. Accepted: both need `mount`, or a crash, within milliseconds of the save. Closing them would need the wizard
+  to hold the share's lock through the save and the daemon to read its config again under that lock.
 - **The check's password prompt reads the terminal directly**, while the wizard reads stdin through a
   `bufio.Reader`. This is safe on a terminal, where each read returns one line. `Password()` prompts only on a
   terminal; with piped input it returns its "no password" error, which the check reports.
