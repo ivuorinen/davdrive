@@ -68,6 +68,33 @@ func lockMount(path string) (*os.File, error) {
 	return f, nil
 }
 
+// Locked reports whether a server holds the lock file at path, a
+// Mount.LockPath(). A server takes the lock before it connects to the
+// remote and opens its control socket only once started, so while it
+// starts Query reports it not running and only the lock shows it. A lock
+// file left by a server that exited is not locked: the kernel dropped its
+// flock. The probe takes the lock for a moment; a server starting in that
+// moment fails as already running.
+func Locked(path string) (bool, error) {
+	f, err := os.Open(path) //nolint:gosec // G304: path is Mount.LockPath(), see lockMount
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = f.Close() }()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return true, nil
+		}
+
+		return false, fmt.Errorf("locking %s: %w", path, err)
+	}
+
+	return false, nil
+}
+
 // listenControl claims the control socket. A socket nobody answers on is
 // left over from a daemon that died, and is replaced.
 func listenControl(path string) (net.Listener, error) {

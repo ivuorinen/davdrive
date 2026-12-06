@@ -49,3 +49,14 @@ func IsMounted(mountpoint string) (bool, error) {
 
 	return false, nil
 }
+
+// PasswordCommands returns a password_command that prints the password
+// kept for service and account in the login keychain, and the command
+// that stores it there. With -w last, security prompts for the password,
+// so it never appears in a command line.
+func PasswordCommands(service, account string) (lookup, store string) {
+	s, a := shellQuote(service), shellQuote(account)
+
+	return "security find-generic-password -s " + s + " -a " + a + " -w",
+		"security add-generic-password -U -s " + s + " -a " + a + " -w"
+}

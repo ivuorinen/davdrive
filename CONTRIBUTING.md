@@ -15,7 +15,7 @@
 
 | Path                  | What it holds                                                                   |
 |-----------------------|---------------------------------------------------------------------------------|
-| `main.go`, `cmd_*.go` | The CLI: `mount`, `unmount`, `status` and the hidden `daemon` command           |
+| `main.go`, `cmd_*.go` | The CLI: `mount`, `unmount`, `status`, `config` and the hidden `daemon` command |
 | `nfslog.go`           | go-nfs's log messages, passed to rclone's log at their own level                |
 | `internal/config`     | Config file, paths, password resolution                                         |
 | `internal/server`     | The daemon: rclone VFS, the NFSv4 server, its access checks, the control socket |

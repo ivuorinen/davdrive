@@ -61,7 +61,7 @@ Platform requirements:
 ## Configure
 
 `~/.config/davdrive/config.toml` (or `$XDG_CONFIG_HOME/davdrive/config.toml`; override with `--config` or
-`$DAVDRIVE_CONFIG`):
+`$DAVDRIVE_CONFIG`). `davdrive config` writes it step by step (see below), or write it by hand:
 
 ```toml
 [mounts.kdrive]
@@ -89,8 +89,9 @@ the first line (`pass show kdrive | head -n 1`).
 
 `url` must use `https://`. `http://` is accepted only for a server on this machine (`localhost`, `127.0.0.1`,
 `::1`), because Basic auth over http sends the password in cleartext. `mountpoint` must be absolute or start with
-`~/`, and must not be a symlink: the mount table records the symlink's target, so `davdrive` could not tell
-whether the share is mounted. Point `mountpoint` at the target instead.
+`~/`. It must not be `/`, the home directory or a directory above it, which the mount would cover. It must not be
+a symlink: the mount table records the symlink's target, so `davdrive` could not tell whether the share is
+mounted. Point `mountpoint` at the target instead.
 
 rclone's own environment variables apply to the server too: `RCLONE_WEBDAV_*` for the WebDAV backend, and for each
 VFS option `RCLONE_` plus its name in capitals (`RCLONE_VFS_WRITE_BACK`, `RCLONE_DIR_CACHE_TIME`,
@@ -102,6 +103,22 @@ does not run.
 
 Several `[mounts.<name>]` tables may be defined, each with a mountpoint of its own, not inside another's. Commands
 take the name as an argument, which can be left out when only one mount is configured.
+
+`davdrive config` creates the file, and adds, edits and deletes mounts from a menu. A new mount starts from
+Infomaniak kDrive (from the kDrive ID), Nextcloud (from the server address and user ID) or any other WebDAV URL.
+The wizard suggests a `password_command` that reads the macOS keychain or the Secret Service keyring
+(`secret-tool`), and prints the command that stores the password there; it never stores the password itself.
+Before saving, it can run `password_command` and connect to the share to check both. It refuses a mountpoint that
+something else is mounted on, asks before mounting over a directory that holds files, and refuses the
+`mount_options` `suid`, `dev` and `port=`: they undo the `nosuid` and `nodev` that `davdrive` sets, or point the
+mount at another server.
+
+Each change is saved once confirmed; Ctrl-D drops the change in progress. The file is written in a standard layout
+without comments, and a file in any other layout is first copied to the same path with `.bak` appended. A file
+that does not load is never rewritten; neither is one that changed on disk while the wizard ran, except for an edit
+that lands in the moment between that check and the write, which is lost. A mount is not deleted, and its
+mountpoint is not changed, while it is mounted or its server may run, and the wizard says how to free it. Any other
+change to a mounted share takes effect after `unmount` and `mount`.
 
 ## Use
 
@@ -131,6 +148,7 @@ Unmounted test
 | `unmount [name]`             | Unmounts, then waits until pending uploads finish and the server exits.       |
 | `unmount --force [name]`     | Unmounts even while files are open; also clears a mount whose server died.    |
 | `status [name...]`           | Shows mount state, server, upload queue and cache use for each share.         |
+| `config`                     | Creates the config file, or adds, edits and deletes mounts, step by step.     |
 | `completion bash\|zsh\|fish` | Prints a shell completion script.                                             |
 
 `-v` logs more; `-vv` logs debug output, including each NFS operation that fails and each NFS call refused because

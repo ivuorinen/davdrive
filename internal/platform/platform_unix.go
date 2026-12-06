@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -46,6 +47,19 @@ func run(name string, args ...string) error {
 	}
 
 	return fmt.Errorf("%s: %w", strings.Join(cmd.Args, " "), err)
+}
+
+// plainWord matches values /bin/sh passes through unquoted.
+var plainWord = regexp.MustCompile(`^[A-Za-z0-9@%+=:,./_-]+$`)
+
+// shellQuote quotes s as one /bin/sh word, the way password_command is
+// run, leaving a plain word as it is so a suggested command stays readable.
+func shellQuote(s string) string {
+	if plainWord.MatchString(s) {
+		return s
+	}
+
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // unescapeMount decodes the octal escapes (\040 for a space) the kernel

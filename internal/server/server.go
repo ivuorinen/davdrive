@@ -153,6 +153,32 @@ func start(ctx context.Context, m *config.Mount, password string) (*Server, erro
 // Port is the loopback TCP port the NFS server listens on.
 func (s *Server) Port() int { return s.port }
 
+// checkTimeout bounds Check: rclone's connect timeout and low-level
+// retries can otherwise keep an unreachable host waiting for minutes.
+var checkTimeout = 30 * time.Second
+
+// Check connects to m's share with password and lists its root, as Start
+// does before mounting, and validates m's [vfs] table, without starting a
+// server or creating the VFS cache.
+func Check(ctx context.Context, m *config.Mount, password string) error {
+	if err := CheckVFS(ctx, m.VFS); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
+	_, err := newRemote(ctx, m, password)
+
+	return err
+}
+
+// CheckVFS validates a [vfs] table as Start applies it: known rclone
+// option names with values rclone can parse.
+func CheckVFS(ctx context.Context, vfs map[string]any) error {
+	_, err := vfsOptions(ctx, vfs)
+
+	return err
+}
+
 // vfsOptions starts from the defaults chosen for kDrive and applies the
 // mount's [vfs] table, which uses rclone's option names.
 //
