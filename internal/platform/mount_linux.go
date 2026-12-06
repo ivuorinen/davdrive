@@ -27,12 +27,14 @@ func Mount(port int, mountpoint string, options []string) error {
 // PasswordCommands returns a password_command that prints the password
 // kept for service and account in the Secret Service keyring (GNOME
 // Keyring, KWallet), and the command that stores it there. secret-tool
-// prompts for the password, so it never appears in a command line.
+// prompts for the password, so it never appears in a command line. The --
+// ends secret-tool's options: GOption reads any argument starting with a
+// dash as one, so an account such as -n would fail as an unknown option.
 func PasswordCommands(service, account string) (lookup, store string) {
 	s, a := shellQuote(service), shellQuote(account)
 
-	return "secret-tool lookup service " + s + " account " + a,
-		"secret-tool store --label=" + s + " service " + s + " account " + a
+	return "secret-tool lookup -- service " + s + " account " + a,
+		"secret-tool store --label=" + s + " -- service " + s + " account " + a
 }
 
 func hasMountNFS() bool {

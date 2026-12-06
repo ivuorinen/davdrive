@@ -146,9 +146,10 @@ minutes on an unreachable host.
 
 On darwin: `security find-generic-password -s <service> -a <account> -w`, and
 `security add-generic-password -U -s <service> -a <account> -w` (`-w` last makes `security` prompt). On linux:
-`secret-tool lookup service <service> account <account>`, and
-`secret-tool store --label=<service> service <service> account <account>` (reads the password from its own
-prompt). Arguments are shell-quoted by `shellQuote` in `platform_unix.go`. The wizard prints `store` as advice and
+`secret-tool lookup -- service <service> account <account>`, and
+`secret-tool store --label=<service> -- service <service> account <account>` (reads the password from its own
+prompt; `--` keeps an account starting with `-` from being read as an option). Arguments are shell-quoted by
+`shellQuote` in `platform_unix.go`. The wizard prints `store` as advice and
 never runs it, so the password never passes through `davdrive`.
 
 - Files: `internal/platform/mount_darwin.go`, `internal/platform/mount_linux.go`,
