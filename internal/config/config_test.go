@@ -341,6 +341,23 @@ func TestSaveThroughSymlink(t *testing.T) {
 	}
 }
 
+// TestSaveBackupIsTarget saves through a link to path.bak itself: the
+// backup and the save would write the same file, and the hand-written
+// text would be lost, so Save refuses.
+func TestSaveBackupIsTarget(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	writeFile(t, path+".bak", handWritten)
+	if err := os.Symlink("config.toml.bak", path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Save(path, oneMount("/mnt/new"), []byte(handWritten)); err == nil {
+		t.Error("Save backed up the config onto the file it then replaced")
+	}
+	if got := readFile(t, path+".bak"); got != handWritten {
+		t.Errorf("the hand-written file holds %q", got)
+	}
+}
+
 func TestSaveRefuses(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	old := []byte(encode(t, oneMount("/mnt/k")))

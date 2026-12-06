@@ -213,11 +213,11 @@ func Save(path string, cfg *Config, base []byte) ([]byte, error) {
 	if _, err := Parse(path, data); err != nil {
 		return nil, err
 	}
-	if err := guardOverwrite(path, base); err != nil {
-		return nil, err
-	}
 	target, mode, err := saveTarget(path)
 	if err != nil {
+		return nil, err
+	}
+	if err := guardOverwrite(path, target, base); err != nil {
 		return nil, err
 	}
 	if err := writeAtomic(target, data, mode); err != nil {
@@ -229,8 +229,10 @@ func Save(path string, cfg *Config, base []byte) ([]byte, error) {
 
 // guardOverwrite fails with ErrChanged when path no longer holds base, and
 // copies a file that is not Canonical to path.bak, since the rewrite that
-// follows loses its comments and layout.
-func guardOverwrite(path string, base []byte) error {
+// follows loses its comments and layout. It refuses when path.bak is
+// target, the file the save replaces, as when path links to path.bak:
+// the save would overwrite the backup it just wrote.
+func guardOverwrite(path, target string, base []byte) error {
 	current, err := os.ReadFile(path) //nolint:gosec // G304: path is the config file the user named
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
@@ -241,7 +243,14 @@ func guardOverwrite(path string, base []byte) error {
 	if len(current) == 0 || Canonical(current) {
 		return nil
 	}
-	if err := writeAtomic(path+".bak", current, 0o600); err != nil {
+	// Lstat: a .bak that is itself a symlink is replaced, not followed.
+	bak := path + ".bak"
+	if fb, err := os.Lstat(bak); err == nil {
+		if ft, err := os.Stat(target); err == nil && os.SameFile(fb, ft) {
+			return fmt.Errorf("cannot back up %s: %s is the file it points to; rename that file first", path, bak)
+		}
+	}
+	if err := writeAtomic(bak, current, 0o600); err != nil {
 		return fmt.Errorf("backing up %s: %w", path, err)
 	}
 
