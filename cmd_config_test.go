@@ -393,14 +393,16 @@ func TestConfigEditKeepsNoPasswordCommand(t *testing.T) {
 
 // TestConfigEditKeepsDefaults takes the defaults of a mount whose fields
 // "-" would clear or a split would rewrite: an anonymous mount with a
-// password_command, a user named "-", and mount_options = []. Only a typed
-// answer changes a field; Enter keeps what is there.
+// password_command, a user named "-", mount_options = [], and a [vfs] value
+// written as "-". Only a typed answer changes a field; Enter keeps what is
+// there.
 func TestConfigEditKeepsDefaults(t *testing.T) {
 	for _, tc := range []struct{ fields, answers string }{
 		{"password_command = \"printf x\"\n", "e\n\n\n\n\n\nq\n"},
 		{"user = \"-\"\n", "e\n\n\n\n\n\n\nq\n"},
 		// The advanced options opened: an empty list stays [].
 		{"mount_options = []\n", "e\n\n\n\n\ny\n\n\n\nq\n"},
+		{"vfs = { vfs_write_back = \"-\" }\n", "e\n\n\n\n\ny\n\n\n\nq\n"},
 	} {
 		path := filepath.Join(t.TempDir(), "config.toml")
 		file := "[mounts.k]\nurl = \"https://dav.example\"\n" + tc.fields + "mountpoint = \"/mnt/k/x\"\n"

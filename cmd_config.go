@@ -603,9 +603,10 @@ func (w *wizard) askVFS(ctx context.Context, vfs map[string]any, key, def, label
 	switch {
 	case err != nil:
 		return err
+	case !typed:
 	case s == "-":
 		delete(vfs, key)
-	case !typed, set && s == shown:
+	case set && s == shown:
 	default:
 		vfs[key] = s
 	}
