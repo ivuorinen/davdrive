@@ -122,7 +122,7 @@ func TestConfigNewKDrive(t *testing.T) {
 		"",                // password_command: the keychain suggestion
 		"",                // mountpoint: ~/kdrive
 		"",                // no advanced options
-		"s", "",           // skip the checks, save
+		"s", "s",          // skip the checks, save
 		"q",
 	))
 	if err != nil {
@@ -155,7 +155,7 @@ func TestConfigNewNextcloud(t *testing.T) {
 			"",  // name: nextcloud
 			"",  // user: the user ID
 			"-", // no password_command
-			mp, "", "s", "", "q")
+			mp, "", "s", "s", "q")
 		out, err := runWizard(t, path, lines(answers...))
 		if err != nil {
 			t.Fatal(err)
@@ -188,7 +188,7 @@ func TestConfigNewAsksAgain(t *testing.T) {
 		"suid", "soft", // suid undoes nosuid
 		"soon", "30s", // not a duration
 		"", // cache size: the default, not written
-		"s", "",
+		"s", "s",
 		"q",
 	))
 	if err != nil {
@@ -231,7 +231,7 @@ func TestConfigNewMountpointInUse(t *testing.T) {
 	} {
 		path := filepath.Join(t.TempDir(), "config.toml")
 		answers := append([]string{"n", "3", "https://dav.example", "k", ""}, tc.mountpoints...)
-		out, err := runWizard(t, path, lines(append(answers, "", "s", "", "q")...))
+		out, err := runWizard(t, path, lines(append(answers, "", "s", "s", "q")...))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -264,7 +264,7 @@ func TestConfigNewCheck(t *testing.T) {
 		t.Errorf("a discarded mount was saved: %v", err)
 	}
 
-	out, err = runWizard(t, path, answers("printf "+davPassword, ""))
+	out, err = runWizard(t, path, answers("printf "+davPassword, "s"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -381,7 +381,7 @@ func TestConfigEditUser(t *testing.T) {
 		{[]string{"-"}, "", ""},
 	} {
 		path, _ := editFile(t)
-		answers := append(append([]string{"e", "", ""}, tc.answers...), "", "", "s", "", "q")
+		answers := append(append([]string{"e", "", ""}, tc.answers...), "", "", "s", "s", "q")
 		out, err := runWizard(t, path, lines(answers...))
 		if err != nil {
 			t.Fatal(err)
@@ -407,7 +407,7 @@ func TestConfigEditUser(t *testing.T) {
 // a value left as it was.
 func TestConfigEditClearsOptions(t *testing.T) {
 	path, _ := editFile(t)
-	out, err := runWizard(t, path, lines("e", "k", "", "", "", "", "y", "-", "-", "", "s", "", "q"))
+	out, err := runWizard(t, path, lines("e", "k", "", "", "", "", "y", "-", "-", "", "s", "s", "q"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -426,7 +426,7 @@ func TestConfigEditClearsOptions(t *testing.T) {
 func TestConfigEditMounted(t *testing.T) {
 	path, mp := editFile(t)
 	installFakeMounts(t).set(mp)
-	out, err := runWizard(t, path, lines("e", "", "https://dav2.example", "", "", "", "", "s", "", "q"))
+	out, err := runWizard(t, path, lines("e", "", "https://dav2.example", "", "", "", "", "s", "s", "q"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -437,6 +437,21 @@ func TestConfigEditMounted(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
+	}
+}
+
+// TestConfigSaveNeedsAnswer presses Enter at the save question: it asks
+// again rather than writing, since that question also follows a failed
+// check.
+func TestConfigSaveNeedsAnswer(t *testing.T) {
+	path, _ := editFile(t)
+	before := readTestFile(t, path)
+	out, err := runWizard(t, path, lines("e", "", "https://dav2.example", "", "", "", "", "s", "", "d", "q"))
+	if err != nil {
+		t.Fatalf("%v:\n%s", err, out)
+	}
+	if !strings.Contains(out, "Discarded.") || readTestFile(t, path) != before {
+		t.Errorf("Enter at the save question wrote the file:\n%s", out)
 	}
 }
 

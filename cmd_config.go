@@ -626,7 +626,8 @@ func (w *wizard) finish(ctx context.Context, m *config.Mount) (bool, error) {
 		}
 		w.summary(m)
 		w.rewriteNotice()
-		key, err := w.p.choose([]option{{'s', "Save"}, {'e', "Edit again"}, {'d', "Discard"}}, 's')
+		// No default: Enter right after a failed check must not save.
+		key, err := w.p.choose([]option{{'s', "Save"}, {'e', "Edit again"}, {'d', "Discard"}}, 0)
 		if err != nil {
 			return false, err
 		}
