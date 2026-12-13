@@ -5,9 +5,9 @@ go 1.27.4
 require (
 	github.com/BurntSushi/toml v1.6.0
 	github.com/go-git/go-billy/v5 v5.9.2
-	github.com/rclone/rclone v1.76.0
+	github.com/rclone/rclone v1.76.1
 	github.com/spf13/cobra v1.10.2
-	github.com/willscott/go-nfs v0.0.5-0.20261124175141-19d471546678
+	github.com/willscott/go-nfs v0.1.0
 	golang.org/x/net v0.64.0
 	golang.org/x/sys v0.50.0
 	golang.org/x/term v0.48.0
