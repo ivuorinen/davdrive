@@ -9,7 +9,7 @@ require (
 	github.com/go-git/go-billy/v5 v5.9.2
 	github.com/rclone/rclone v1.76.1
 	github.com/spf13/cobra v1.10.2
-	github.com/willscott/go-nfs v0.1.0
+	github.com/willscott/go-nfs v0.1.1
 	golang.org/x/net v0.65.0
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.49.0
